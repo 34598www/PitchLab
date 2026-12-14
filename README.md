@@ -71,14 +71,12 @@ python src\tests\test_ui_export.py  # 界面导出路径（离屏）
 
 ## 演示曲
 
-`demo/pitchlab_prelude.mid` 是一首原创钢琴曲（32 小节，D 大调，GS 复位，76 BPM，结尾渐慢）。
-`demo/` 下的 WAV/MP3 是用 88emu + SC-88 Pro ROM 渲染的版本（未提交到 git）。复现：
+`demo/minuet_in_g_bwv_anh_114.mid` 是公有领域的《G 大调小步舞曲》
+（BWV Anh. 114，传统归于 J. S. Bach，实为 Christian Petzold 所作），
+谱面来自 [Mutopia Project](https://www.mutopiaproject.org/)（Public Domain），速度调整为 120 BPM。
 
-```powershell
-python tools\make_piano_demo.py
-88EmuCli.exe --rom-dir <roms> --device sc88pro --reset gs --limiter on ^
-    --output demo\pitchlab_prelude_sc88pro.wav demo\pitchlab_prelude.mid
-```
+`demo/` 下的 MP3 用 Windows 自带的 **Microsoft GS Wavetable Synth** 渲染，不含任何外部音源；
+音频文件未提交到 git（见 `.gitignore`），Release 里有同一版本。
 
 ## 架构
 
