@@ -1,0 +1,107 @@
+# PitchLab
+
+![PitchLab icon](docs/icon.png)
+
+桌面端「变速变调播放器」：实时改变音频的**速度**与**音高**，带播放控制、音高连结和文件导出。
+
+- 变速不变调：0.25× ~ 4.00×
+- 变调不变速：±24 半音
+- 音高连结：速度与音高联动（磁带式，快放升调、慢放降调）
+- 导出 WAV / MP3 / FLAC
+- 独立实现，MIT 许可，依赖全部为开源许可
+
+![PitchLab](docs/screenshot.png)
+
+## 功能
+
+| 功能 | 说明 |
+| --- | --- |
+| 打开音频 | 拖拽文件或点「打开」；mp3 / wav / flac / ogg 原生支持，m4a 等可配合 ffmpeg |
+| 播放控制 | 空格播放/暂停、←/→ 快退快进 5 秒、进度条拖动、循环播放 |
+| 速度 | 0.25× ~ 4.00×，滑杆 / ± 按钮，实时生效 |
+| 音高 | ±24 半音，可独立调节 |
+| 音高连结 | 打开「连结速度」后速度与音高联动，`pitch = 12·log2(speed)` |
+| 导出 | 把当前速度/音高渲染成 WAV / MP3（320 kbps）/ FLAC，带进度与取消 |
+| 音量 | 底部滑杆 |
+
+快捷键：`空格` 播放/暂停 · `←`/`→` 快退/快进 5 秒 · `Ctrl+O` 打开文件。
+
+## 下载
+
+从 Releases 下载 `PitchLab-win64.zip`，解压后双击 `PitchLab.exe`。
+onedir 结构（不是单文件），这样 LGPL 库（Qt、libsndfile 等）以独立 DLL 形式存在，符合 LGPL 对「可替换」的要求，详见 `THIRD_PARTY_NOTICES.md`。
+
+## 命令行
+
+```powershell
+PitchLab.exe --export "in.mp3" "out.mp3" 1.25 -5    # 导出（速度、半音）
+PitchLab.exe --selftest "in.wav"                    # 无窗口自检
+PitchLab.exe --dump-ui "in.wav" ui.png              # 离屏截图
+```
+
+## 从源码构建
+
+需要：Python 3.10+、MinGW-w64 g++（只有重编 DLL 时才需要）。
+
+```powershell
+pip install -r requirements.txt
+
+# 1) DSP DLL（已提交编译好的 native/smstretch.dll，可跳过）
+cd native
+set MINGW_BIN=C:\path\to\mingw64\bin
+build.cmd
+
+# 2) 打包
+cd ..
+python tools\make_icon.py
+python -m PyInstaller --noconfirm --clean app.spec
+# -> dist\PitchLab\PitchLab.exe
+```
+
+## 测试（全部用合成音频，不含任何第三方音源）
+
+```powershell
+python src\tests\test_dsp.py        # 变速/变调的频率与时长精度
+python src\tests\test_engine.py     # 播放/seek/变速/暂停/循环/结束
+python src\tests\test_export.py     # WAV/MP3 导出与取消
+python src\tests\test_ui_export.py  # 界面导出路径（离屏）
+```
+
+`test_engine.py` 需要系统有可用的音频输出设备；没有设备时会自动跳过。
+
+## 演示曲
+
+`demo/pitchlab_prelude.mid` 是一首原创钢琴曲（32 小节，D 大调，GS 复位，76 BPM，结尾渐慢）。
+`demo/` 下的 WAV/MP3 是用 88emu + SC-88 Pro ROM 渲染的版本（未提交到 git）。复现：
+
+```powershell
+python tools\make_piano_demo.py
+88EmuCli.exe --rom-dir <roms> --device sc88pro --reset gs --limiter on ^
+    --output demo\pitchlab_prelude_sc88pro.wav demo\pitchlab_prelude.mid
+```
+
+## 架构
+
+```
+PySide6 GUI
+   │
+   ▼
+PlayerEngine (Python)
+   ├─ 解码  soundfile / libsndfile 或 ffmpeg 子进程
+   ├─ 重采样 soxr
+   ├─ 渲染线程 2048 帧 → smstretch.dll → 环形缓冲（约 0.3 s）
+   └─ 输出  sounddevice → PortAudio → WASAPI
+smstretch.dll (C++，静态链接 libstdc++)
+   └─ Signalsmith Stretch (MIT) 实时相位声码器 / 移调
+```
+
+- 变速：改变输入/输出帧数比（`1/speed`），音高不变
+- 变调：`setTransposeSemitones()`，时长不变
+- 连结：把两者按 `pitch = 12·log2(speed)` 绑定
+- 导出：离线用同一个 DSP，逐块渲染后写 WAV/FLAC 或交给 LAME 编码 MP3
+
+## 许可
+
+- 本项目代码：**MIT**（见 `LICENSE`）
+- 第三方组件与许可证：见 `THIRD_PARTY_NOTICES.md`
+- 说明：PitchLab 是独立项目，与任何其他音频软件没有关联。

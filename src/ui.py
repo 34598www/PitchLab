@@ -1,0 +1,954 @@
+"""Qt widgets and main window for PitchLab."""
+from __future__ import annotations
+
+import math
+import os
+import random
+import subprocess
+
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QRadialGradient,
+)
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QProgressDialog,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+import theme
+from engine import PlayerEngine, waveform_peaks
+from exporter import ExportCancelled, export_file
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+
+def format_time(seconds: float) -> str:
+    seconds = max(0.0, float(seconds))
+    h = int(seconds // 3600)
+    m = int((seconds % 3600) // 60)
+    s = int(seconds % 60)
+    if h:
+        return f"{h}:{m:02d}:{s:02d}"
+    return f"{m}:{s:02d}"
+
+
+class ValueSlider(QWidget):
+    """Custom horizontal slider with optional centre origin."""
+
+    valueChanged = Signal(float)
+    draggingChanged = Signal(bool)
+
+    def __init__(self, minimum: float, maximum: float, value: float,
+                 step: float = 0.05, center: float | None = None,
+                 accent: QColor = theme.C_ACCENT, parent=None):
+        super().__init__(parent)
+        self._min = float(minimum)
+        self._max = float(maximum)
+        self._step = float(step)
+        self._center = center
+        self._value = float(value)
+        self._accent = QColor(accent)
+        self._dragging = False
+        self.setMinimumHeight(26)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setCursor(Qt.PointingHandCursor)
+
+    # -- api ---------------------------------------------------------
+    def value(self) -> float:
+        return self._value
+
+    def setValue(self, v: float, emit: bool = True) -> None:
+        v = max(self._min, min(self._max, float(v)))
+        if self._step > 0:
+            v = round((v - self._min) / self._step) * self._step + self._min
+            v = max(self._min, min(self._max, v))
+        if abs(v - self._value) < 1e-9:
+            return
+        self._value = v
+        self.update()
+        if emit:
+            self.valueChanged.emit(v)
+
+    def setRange(self, minimum: float, maximum: float) -> None:
+        self._min, self._max = float(minimum), float(maximum)
+        self._value = max(self._min, min(self._max, self._value))
+        self.update()
+
+    # -- geometry ----------------------------------------------------
+    def _track_rect(self) -> QRectF:
+        r = self.rect()
+        margin = 9
+        return QRectF(margin, r.height() / 2 - 3, r.width() - 2 * margin, 6)
+
+    def _x_for_value(self, v: float) -> float:
+        t = (v - self._min) / (self._max - self._min) if self._max > self._min else 0.0
+        tr = self._track_rect()
+        return tr.left() + t * tr.width()
+
+    def _value_for_x(self, x: float) -> float:
+        tr = self._track_rect()
+        t = (x - tr.left()) / tr.width() if tr.width() > 0 else 0.0
+        t = max(0.0, min(1.0, t))
+        return self._min + t * (self._max - self._min)
+
+    # -- painting ----------------------------------------------------
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        tr = self._track_rect()
+
+        groove = QPainterPath()
+        groove.addRoundedRect(tr, 3, 3)
+        p.fillPath(groove, QColor(theme.SURFACE_3))
+
+        xv = self._x_for_value(self._value)
+        x_from = self._x_for_value(self._center) if self._center is not None else tr.left()
+        if abs(xv - x_from) > 0.5:
+            fill = QPainterPath()
+            left, right = min(xv, x_from), max(xv, x_from)
+            fill.addRoundedRect(QRectF(left, tr.top(), right - left, tr.height()), 3, 3)
+            p.fillPath(fill, self._accent)
+
+        if self._center is not None:
+            xc = self._x_for_value(self._center)
+            p.setPen(QPen(QColor(theme.TEXT_MUTED), 1.5))
+            p.drawLine(QPointF(xc, tr.top() - 4), QPointF(xc, tr.bottom() + 4))
+
+        thumb_r = 8.0
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 60))
+        p.drawEllipse(QPointF(xv, tr.center().y() + 1), thumb_r, thumb_r)
+        p.setBrush(self._accent)
+        p.drawEllipse(QPointF(xv, tr.center().y()), thumb_r - 1.5, thumb_r - 1.5)
+        p.setBrush(QColor(255, 255, 255, 235))
+        p.drawEllipse(QPointF(xv, tr.center().y()), thumb_r - 5, thumb_r - 5)
+
+    # -- interaction -------------------------------------------------
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._dragging = True
+            self.draggingChanged.emit(True)
+            self.setValue(self._value_for_x(event.position().x()))
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._dragging:
+            self.setValue(self._value_for_x(event.position().x()))
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self._dragging:
+            self._dragging = False
+            self.draggingChanged.emit(False)
+        super().mouseReleaseEvent(event)
+
+
+class PlayButton(QAbstractButton):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(60, 60)
+        self.setCursor(Qt.PointingHandCursor)
+        self._playing = False
+        self._hover = False
+
+    def set_playing(self, playing: bool) -> None:
+        self._playing = playing
+        self.update()
+
+    def enterEvent(self, e):
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, e):
+        self._hover = False
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = self.rect()
+        cx, cy = r.width() / 2, r.height() / 2
+        radius = min(r.width(), r.height()) / 2 - 2
+
+        glow = QRadialGradient(QPointF(cx, cy - 6), radius * 1.35)
+        glow.setColorAt(0.0, QColor(255, 155, 98, 90))
+        glow.setColorAt(1.0, QColor(255, 155, 98, 0))
+        p.setPen(Qt.NoPen)
+        p.setBrush(glow)
+        p.drawEllipse(QPointF(cx, cy), radius * 1.3, radius * 1.3)
+
+        base = QColor(theme.ACCENT)
+        if self._hover:
+            base = base.lighter(112)
+        p.setBrush(base)
+        p.drawEllipse(QPointF(cx, cy), radius, radius)
+
+        p.setBrush(QColor("#1B1410"))
+        if self._playing:
+            bar_w, bar_h, gap = 7.5, 26, 8
+            left = cx - gap / 2 - bar_w / 2
+            p.drawRoundedRect(QRectF(left, cy - bar_h / 2, bar_w, bar_h), 3, 3)
+            p.drawRoundedRect(QRectF(cx + gap / 2 - bar_w / 2, cy - bar_h / 2, bar_w, bar_h), 3, 3)
+        else:
+            path = QPainterPath()
+            path.moveTo(cx - 9, cy - 15)
+            path.lineTo(cx + 16, cy)
+            path.lineTo(cx - 9, cy + 15)
+            path.closeSubpath()
+            p.fillPath(path, QColor("#1B1410"))
+
+
+class ElidedLabel(QLabel):
+    """QLabel that elides text instead of forcing the window wider."""
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(parent)
+        self._full = text
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setText(text)
+
+    def setText(self, text: str) -> None:
+        self._full = text or ""
+        self._refresh()
+
+    def fullText(self) -> str:
+        return self._full
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        fm = self.fontMetrics()
+        QLabel.setText(self, fm.elidedText(self._full, Qt.ElideRight, max(0, self.width() - 2)))
+
+
+class PillButton(QPushButton):
+    """Rounded pill button used for secondary actions."""
+
+    def __init__(self, text: str, tip: str = "", checkable: bool = False, parent=None):
+        super().__init__(text, parent)
+        self.setToolTip(tip)
+        self.setCheckable(checkable)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setMinimumHeight(34)
+        self.setStyleSheet(f"""
+            QPushButton {{
+                color: {theme.TEXT_DIM};
+                background: {theme.SURFACE};
+                border: none;
+                border-radius: 17px;
+                padding: 0 14px;
+                font-size: 12px;
+            }}
+            QPushButton:hover {{ background: {theme.SURFACE_2}; color: {theme.TEXT}; }}
+            QPushButton:checked {{ background: {theme.ACCENT_SOFT}; color: {theme.ACCENT}; }}
+            QPushButton:disabled {{ color: {theme.TEXT_MUTED}; }}
+        """)
+
+
+class Artwork(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(132, 132)
+        self._seed = 0
+        self._title = ""
+        self._loading = False
+        self._hover = False
+
+    def set_track(self, title: str) -> None:
+        self._title = title or ""
+        random.seed(hash(self._title) & 0xFFFFFFFF)
+        self._seed = random.randint(0, 359)
+        self.update()
+
+    def set_loading(self, loading: bool) -> None:
+        self._loading = loading
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+
+        path = QPainterPath()
+        path.addRoundedRect(r, 20, 20)
+        p.setClipPath(path)
+
+        hue = 150 + (self._seed % 60)        # cool teal family
+        top = QColor.fromHsv(hue, 112, 84)
+        bottom = QColor.fromHsv((hue + 14) % 360, 170, 32)
+        grad = QLinearGradient(r.topLeft(), r.bottomRight())
+        grad.setColorAt(0.0, top)
+        grad.setColorAt(1.0, bottom)
+        p.fillPath(path, grad)
+
+        glow = QRadialGradient(QPointF(r.center().x() - 30, r.center().y() - 40), r.width() * 0.8)
+        glow.setColorAt(0.0, QColor(255, 255, 255, 46))
+        glow.setColorAt(1.0, QColor(255, 255, 255, 0))
+        p.fillPath(path, glow)
+
+        p.setPen(QPen(QColor(255, 255, 255, 40), 1.2))
+        for i in range(1, 5):
+            p.drawEllipse(r.center(), r.width() * 0.16 * i, r.width() * 0.16 * i)
+
+        p.setPen(QColor(255, 255, 255, 235))
+        f = theme.font(46)
+        f.setWeight(QFont.Weight.Light)
+        p.setFont(f)
+        p.drawText(r, Qt.AlignCenter, "♪")
+
+        p.setClipping(False)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(255, 255, 255, 18), 1))
+        p.drawRoundedRect(r, 20, 20)
+
+        if self._loading:
+            p.fillPath(path, QColor(12, 10, 8, 170))
+            p.setPen(QColor(255, 255, 255, 230))
+            p.setFont(theme.font(15))
+            p.drawText(r, Qt.AlignCenter, "加载中…")
+
+
+class Waveform(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumHeight(54)
+        self._peaks = None
+        self._progress = 0.0
+
+    def set_peaks(self, peaks) -> None:
+        self._peaks = peaks
+        self.update()
+
+    def set_progress(self, frac: float) -> None:
+        frac = max(0.0, min(1.0, frac))
+        if abs(frac - self._progress) > 1e-4:
+            self._progress = frac
+            self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = self.rect()
+        if self._peaks is None or len(self._peaks) == 0:
+            p.setPen(QPen(QColor(theme.LINE), 2, Qt.DashLine))
+            p.drawLine(r.left() + 4, r.center().y(), r.right() - 4, r.center().y())
+            return
+        peaks = self._peaks
+        n = len(peaks)
+        w = r.width() / n
+        mid = r.center().y()
+        played_x = self._progress * r.width()
+        for i, peak in enumerate(peaks):
+            h = max(2.0, float(peak) * (r.height() - 8) * 0.5)
+            x = i * w
+            color = QColor(theme.ACCENT) if x < played_x else QColor("#4A3A2F")
+            p.setPen(Qt.NoPen)
+            p.setBrush(color)
+            p.drawRoundedRect(QRectF(x, mid - h, max(1.2, w * 0.62), h * 2), 1, 1)
+
+
+class Card(QFrame):
+    def __init__(self, title: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("Card")
+        self.setStyleSheet(f"""
+            QFrame#Card {{
+                background: {theme.SURFACE};
+                border-radius: 18px;
+            }}
+        """)
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(14, 6, 14, 6)
+        self._layout.setSpacing(2)
+
+        self._header = QHBoxLayout()
+        self._header.setSpacing(8)
+        self.title_label = QLabel(title)
+        self.title_label.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px; letter-spacing: 1px;")
+        self._header.addWidget(self.title_label)
+        self._header.addStretch(1)
+        self._layout.addLayout(self._header)
+
+    def body(self) -> QVBoxLayout:
+        return self._layout
+
+    def add_header_widget(self, widget: QWidget) -> None:
+        self._header.addWidget(widget)
+
+    def set_title(self, text: str) -> None:
+        self.title_label.setText(text)
+
+
+class _ExportWorker(QThread):
+    progressed = Signal(int)
+    done = Signal(str, float)
+    failed = Signal(str)
+
+    def __init__(self, src: str, out: str, speed: float, pitch: float, parent=None):
+        super().__init__(parent)
+        self._src = src
+        self._out = out
+        self._speed = speed
+        self._pitch = pitch
+        self._cancel = False
+
+    def request_cancel(self) -> None:
+        self._cancel = True
+
+    def run(self) -> None:
+        try:
+            res = export_file(
+                self._src,
+                self._out,
+                self._speed,
+                self._pitch,
+                progress_cb=lambda f: self.progressed.emit(int(f * 100)),
+                cancel_cb=lambda: self._cancel,
+            )
+            self.done.emit(res.path, res.duration)
+        except ExportCancelled:
+            self.failed.emit("已取消导出")
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(str(exc))
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("PitchLab · 变速变调播放器")
+        self.resize(420, 700)
+        self.setMinimumSize(380, 620)
+        self.setAcceptDrops(True)
+
+        self.engine = PlayerEngine(self)
+        self._load_thread: QThread | None = None
+        self._dragging_progress = False
+        self.linked = False
+        self._syncing = False
+        self._src_path: str | None = None
+        self._export_worker = None
+
+        self._build_ui()
+        self._connect_engine()
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(50)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    # ------------------------------------------------------------------
+    def _build_ui(self) -> None:
+        root = QWidget()
+        root.setObjectName("Root")
+        self.setCentralWidget(root)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setStyleSheet(f"""
+            QScrollArea {{ background: transparent; }}
+            QScrollBar:vertical {{ background: transparent; width: 6px; margin: 2px; }}
+            QScrollBar::handle:vertical {{ background: {theme.SURFACE_3}; border-radius: 3px; min-height: 30px; }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+        """)
+        outer.addWidget(scroll)
+
+        content = QWidget()
+        content.setObjectName("Content")
+        scroll.setWidget(content)
+        lay = QVBoxLayout(content)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(6)
+
+        # header
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        title_box = QVBoxLayout()
+        title_box.setSpacing(0)
+        app_title = QLabel("PitchLab")
+        app_title.setStyleSheet(f"color: {theme.TEXT}; font-size: 16px; font-weight: 600;")
+        sub = QLabel("变速不变调 · 变调不变速 · 音高连结")
+        sub.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 10px;")
+        title_box.addWidget(app_title)
+        title_box.addWidget(sub)
+        head.addLayout(title_box)
+        head.addStretch(1)
+        self.btn_open = PillButton("打开", "打开音频文件 (Ctrl+O)")
+        self.btn_loop = PillButton("循环", "循环播放", checkable=True)
+        self.btn_export = PillButton("导出", "把当前速度/音高渲染成音频文件")
+        head.addWidget(self.btn_open)
+        head.addWidget(self.btn_loop)
+        head.addWidget(self.btn_export)
+        lay.addLayout(head)
+
+        # artwork
+        art_row = QHBoxLayout()
+        art_row.setContentsMargins(0, 2, 0, 4)
+        art_row.addStretch(1)
+        self.artwork = Artwork()
+        art_row.addWidget(self.artwork)
+        art_row.addStretch(1)
+        lay.addLayout(art_row)
+
+        # track info
+        self.lbl_title = ElidedLabel("把音频文件拖进来")
+        self.lbl_title.setAlignment(Qt.AlignCenter)
+        self.lbl_title.setStyleSheet(f"color: {theme.TEXT}; font-size: 16px; font-weight: 600;")
+        self.lbl_artist = ElidedLabel("或者点击右上角的「打开」")
+        self.lbl_artist.setAlignment(Qt.AlignCenter)
+        self.lbl_artist.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
+        lay.addWidget(self.lbl_title)
+        lay.addWidget(self.lbl_artist)
+
+        # progress
+        self.wave = Waveform()
+        self.wave.setMinimumHeight(32)
+        self.wave.setMaximumHeight(36)
+        lay.addWidget(self.wave)
+        self.progress = ValueSlider(0.0, 1.0, 0.0, step=0.0)
+        self.progress.setFixedHeight(26)
+        self.progress.draggingChanged.connect(self._on_progress_drag)
+        self.progress.valueChanged.connect(self._on_progress_value)
+        lay.addWidget(self.progress)
+        times = QHBoxLayout()
+        self.lbl_pos = QLabel("0:00")
+        self.lbl_pos.setStyleSheet(f"color: {theme.TEXT_DIM}; font-size: 11px;")
+        self.lbl_dur = QLabel("0:00")
+        self.lbl_dur.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
+        times.addWidget(self.lbl_pos)
+        times.addStretch(1)
+        times.addWidget(self.lbl_dur)
+        lay.addLayout(times)
+
+        # speed card
+        speed_card = Card("速度 · TEMPO")
+        speed_row = QHBoxLayout()
+        speed_row.setSpacing(8)
+        self.lbl_speed = QLabel("1.00×")
+        self.lbl_speed.setStyleSheet(f"color: {theme.ACCENT}; font-size: 22px; font-weight: 600;")
+        self.lbl_speed_pct = QLabel("100%")
+        self.lbl_speed_pct.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
+        self.lbl_speed_pct.setAlignment(Qt.AlignBottom)
+        speed_row.addWidget(self.lbl_speed)
+        speed_row.addWidget(self.lbl_speed_pct)
+        speed_row.addStretch(1)
+        self.btn_speed_minus = self._step_button("−")
+        self.btn_speed_plus = self._step_button("+")
+        speed_row.addWidget(self.btn_speed_minus)
+        speed_row.addWidget(self.btn_speed_plus)
+        speed_card.body().addLayout(speed_row)
+        self.speed_slider = ValueSlider(0.25, 4.0, 1.0, step=0.01, center=1.0)
+        speed_card.body().addWidget(self.speed_slider)
+        scale = QHBoxLayout()
+        for txt in ("0.25×", "0.5×", "1×", "2×", "4×"):
+            lab = QLabel(txt)
+            lab.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 9px;")
+            lab.setAlignment(Qt.AlignCenter)
+            scale.addWidget(lab)
+        speed_card.body().addLayout(scale)
+        lay.addWidget(speed_card)
+
+        # pitch card
+        pitch_card = Card("音高 · PITCH")
+        self.btn_link = PillButton("连结速度", "速度与音高联动：快放升调、慢放降调（磁带式）", checkable=True)
+        self.btn_link.setMinimumHeight(24)
+        self.btn_link.setStyleSheet(self.btn_link.styleSheet() + "QPushButton { font-size: 11px; padding: 0 10px; border-radius: 13px; }")
+        pitch_card.add_header_widget(self.btn_link)
+        pitch_row = QHBoxLayout()
+        pitch_row.setSpacing(8)
+        self.lbl_pitch = QLabel("+0.0 半音")
+        self.lbl_pitch.setStyleSheet(f"color: {theme.ACCENT}; font-size: 22px; font-weight: 600;")
+        self.lbl_pitch_hz = QLabel("原调")
+        self.lbl_pitch_hz.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
+        self.lbl_pitch_hz.setAlignment(Qt.AlignBottom)
+        pitch_row.addWidget(self.lbl_pitch)
+        pitch_row.addWidget(self.lbl_pitch_hz)
+        pitch_row.addStretch(1)
+        self.btn_pitch_minus = self._step_button("−")
+        self.btn_pitch_plus = self._step_button("+")
+        pitch_row.addWidget(self.btn_pitch_minus)
+        pitch_row.addWidget(self.btn_pitch_plus)
+        pitch_card.body().addLayout(pitch_row)
+        self.pitch_slider = ValueSlider(-24.0, 24.0, 0.0, step=0.1, center=0.0)
+        pitch_card.body().addWidget(self.pitch_slider)
+        scale2 = QHBoxLayout()
+        for txt in ("-24", "-12", "0", "+12", "+24"):
+            lab = QLabel(txt)
+            lab.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 9px;")
+            lab.setAlignment(Qt.AlignCenter)
+            scale2.addWidget(lab)
+        pitch_card.body().addLayout(scale2)
+        lay.addWidget(pitch_card)
+
+        lay.addStretch(1)
+
+        # transport
+        transport = QHBoxLayout()
+        transport.setSpacing(12)
+        self.btn_back = PillButton("◀ 5s", "后退 5 秒 (←)")
+        self.play_btn = PlayButton()
+        self.btn_fwd = PillButton("5s ▶", "前进 5 秒 (→)")
+        transport.addStretch(1)
+        transport.addWidget(self.btn_back)
+        transport.addWidget(self.play_btn)
+        transport.addWidget(self.btn_fwd)
+        transport.addStretch(1)
+        lay.addLayout(transport)
+
+        bottom = QHBoxLayout()
+        bottom.setSpacing(8)
+        self.btn_reset2 = QPushButton("重置")
+        self.btn_reset2.setCursor(Qt.PointingHandCursor)
+        self.btn_reset2.setStyleSheet(f"""
+            QPushButton {{
+                color: {theme.TEXT_DIM}; background: {theme.SURFACE};
+                border: none; border-radius: 9px; padding: 6px 12px; font-size: 11px;
+            }}
+            QPushButton:hover {{ background: {theme.SURFACE_2}; color: {theme.TEXT}; }}
+        """)
+        self.lbl_volume_icon = QLabel("音量")
+        self.lbl_volume_icon.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
+        self.volume_slider = ValueSlider(0.0, 1.0, 0.85, step=0.01)
+        self.volume_slider.setFixedHeight(26)
+        bottom.addWidget(self.btn_reset2)
+        bottom.addWidget(self.lbl_volume_icon)
+        bottom.addWidget(self.volume_slider, 1)
+        lay.addLayout(bottom)
+
+        # wiring (UI only)
+        self.btn_open.clicked.connect(self.open_file)
+        self.btn_loop.toggled.connect(self.engine.set_loop)
+        self.play_btn.clicked.connect(self.engine.toggle)
+        self.btn_back.clicked.connect(lambda: self._seek_relative(-5.0))
+        self.btn_fwd.clicked.connect(lambda: self._seek_relative(5.0))
+        self.btn_reset2.clicked.connect(self.reset_params)
+        self.speed_slider.valueChanged.connect(self._on_speed_changed)
+        self.pitch_slider.valueChanged.connect(self._on_pitch_changed)
+        self.btn_link.toggled.connect(self._on_link_toggled)
+        self.volume_slider.valueChanged.connect(self.engine.set_volume)
+        self.btn_export.clicked.connect(self.export_current)
+        self.btn_speed_minus.clicked.connect(lambda: self._nudge_speed(-0.05))
+        self.btn_speed_plus.clicked.connect(lambda: self._nudge_speed(+0.05))
+        self.btn_pitch_minus.clicked.connect(lambda: self._nudge_pitch(-0.1))
+        self.btn_pitch_plus.clicked.connect(lambda: self._nudge_pitch(+0.1))
+
+    def _step_button(self, text: str) -> QToolButton:
+        b = QToolButton()
+        b.setText(text)
+        b.setFixedSize(30, 30)
+        b.setCursor(Qt.PointingHandCursor)
+        b.setFocusPolicy(Qt.NoFocus)
+        b.setStyleSheet(f"""
+            QToolButton {{
+                color: {theme.TEXT}; background: {theme.SURFACE_2};
+                border: none; border-radius: 15px; font-size: 16px; font-weight: 600;
+            }}
+            QToolButton:hover {{ background: {theme.SURFACE_3}; }}
+            QToolButton:pressed {{ background: {theme.ACCENT_SOFT}; color: {theme.ACCENT}; }}
+        """)
+        return b
+
+    # ------------------------------------------------------------------
+    def _connect_engine(self) -> None:
+        self.engine.stateChanged.connect(self._on_state)
+        self.engine.durationChanged.connect(self._on_duration)
+        self.engine.error.connect(self._on_error)
+        self.engine.finished.connect(self._on_finished)
+
+    def _on_state(self, playing: bool) -> None:
+        self.play_btn.set_playing(playing)
+
+    def _on_duration(self, duration: float) -> None:
+        self.lbl_dur.setText(format_time(duration))
+
+    def _on_error(self, message: str) -> None:
+        self.lbl_artist.setText(f"出错了：{message[:80]}")
+
+    def _on_finished(self) -> None:
+        self.play_btn.set_playing(False)
+
+    # ------------------------------------------------------------------
+    def _tick(self) -> None:
+        if not self.engine.has_audio():
+            return
+        dur = self.engine.duration
+        pos = self.engine.position()
+        if not self._dragging_progress and dur > 0:
+            self.progress.setValue(pos / dur, emit=False)
+            self.wave.set_progress(pos / dur)
+        self.lbl_pos.setText(format_time(pos))
+        self.lbl_dur.setText(format_time(dur))
+
+    def _on_progress_drag(self, dragging: bool) -> None:
+        self._dragging_progress = dragging
+        if not dragging and self.engine.has_audio():
+            self.engine.seek(self.progress.value() * self.engine.duration)
+
+    def _on_progress_value(self, value: float) -> None:
+        if self._dragging_progress:
+            self.lbl_pos.setText(format_time(value * self.engine.duration))
+
+    # ------------------------------------------------------------------
+    def _on_speed_changed(self, value: float) -> None:
+        speed = round(value, 3)
+        self.engine.set_speed(speed)
+        self.lbl_speed.setText(f"{speed:.2f}×")
+        self.lbl_speed_pct.setText(f"{int(round(speed * 100))}%")
+        if self.linked and not self._syncing:
+            self._sync_pitch_from_speed()
+
+    def _on_pitch_changed(self, value: float) -> None:
+        semis = round(value, 2)
+        self.engine.set_pitch(semis)
+        self.lbl_pitch.setText(f"{semis:+.1f} 半音")
+        ratio = 2 ** (semis / 12.0)
+        if self.linked:
+            self.lbl_pitch_hz.setText("跟随速度")
+        elif abs(semis) < 0.05:
+            self.lbl_pitch_hz.setText("原调")
+        else:
+            self.lbl_pitch_hz.setText(f"×{ratio:.3f}")
+        if self.linked and not self._syncing:
+            self._sync_speed_from_pitch()
+
+    # -- speed / pitch linking ---------------------------------------
+    def _on_link_toggled(self, on: bool) -> None:
+        self.linked = bool(on)
+        if self.linked:
+            self._sync_pitch_from_speed()
+            self.lbl_pitch_hz.setText("跟随速度")
+        else:
+            self._on_pitch_changed(self.pitch_slider.value())
+
+    def _sync_pitch_from_speed(self) -> None:
+        if self._syncing:
+            return
+        self._syncing = True
+        try:
+            speed = max(0.25, min(4.0, self.speed_slider.value()))
+            self.pitch_slider.setValue(12.0 * math.log2(speed))
+        finally:
+            self._syncing = False
+
+    def _sync_speed_from_pitch(self) -> None:
+        if self._syncing:
+            return
+        self._syncing = True
+        try:
+            semis = max(-24.0, min(24.0, self.pitch_slider.value()))
+            self.speed_slider.setValue(2 ** (semis / 12.0))
+        finally:
+            self._syncing = False
+
+    def _nudge_speed(self, delta: float) -> None:
+        self.speed_slider.setValue(self.speed_slider.value() + delta)
+
+    def _nudge_pitch(self, delta: float) -> None:
+        self.pitch_slider.setValue(self.pitch_slider.value() + delta)
+
+    def reset_params(self) -> None:
+        self.speed_slider.setValue(1.0)
+        self.pitch_slider.setValue(0.0)
+
+    def _seek_relative(self, delta: float) -> None:
+        if self.engine.has_audio():
+            self.engine.seek(self.engine.position() + delta)
+
+    # -- export ------------------------------------------------------
+    def export_current(self) -> None:
+        if not self.engine.has_audio() or not self._src_path:
+            QMessageBox.information(self, "导出", "先打开一个音频文件吧")
+            return
+
+        stem = os.path.splitext(os.path.basename(self._src_path))[0]
+        speed = self.speed_slider.value()
+        pitch = self.pitch_slider.value()
+        tag = f"{speed:.2f}x"
+        if abs(pitch) >= 0.05:
+            tag += f"_{pitch:+.1f}st"
+        folder = os.path.dirname(self._src_path) or os.path.expanduser("~")
+        suggested = os.path.join(folder, f"{stem}_{tag}.wav")
+
+        path, selected = QFileDialog.getSaveFileName(
+            self, "导出音频", suggested,
+            "WAV 音频 (*.wav);;MP3 音频 (*.mp3);;FLAC 音频 (*.flac)"
+        )
+        if not path:
+            return
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in (".wav", ".mp3", ".flac"):
+            ext = ".mp3" if "MP3" in selected else (".flac" if "FLAC" in selected else ".wav")
+            path += ext
+
+        if os.path.exists(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+        dlg = QProgressDialog("正在导出…", "取消", 0, 100, self)
+        dlg.setWindowTitle("导出")
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        dlg.setValue(0)
+        dlg.setStyleSheet(f"""
+            QProgressDialog {{ background: {theme.SURFACE}; color: {theme.TEXT}; }}
+            QLabel {{ color: {theme.TEXT}; }}
+            QProgressBar {{
+                background: {theme.SURFACE_3}; border: none; border-radius: 6px;
+                height: 12px; text-align: center; color: {theme.TEXT_MUTED};
+            }}
+            QProgressBar::chunk {{ background: {theme.ACCENT}; border-radius: 6px; }}
+            QPushButton {{
+                color: {theme.TEXT_DIM}; background: {theme.SURFACE_2};
+                border: none; border-radius: 8px; padding: 6px 14px;
+            }}
+            QPushButton:hover {{ background: {theme.SURFACE_3}; }}
+        """)
+
+        worker = _ExportWorker(self._src_path, path, speed, pitch, self)
+        self._export_worker = worker
+        worker.progressed.connect(dlg.setValue)
+        worker.done.connect(lambda p, d: self._on_export_done(dlg, p, d))
+        worker.failed.connect(lambda m: self._on_export_failed(dlg, m))
+        dlg.canceled.connect(worker.request_cancel)
+        self.btn_export.setEnabled(False)
+        worker.start()
+
+    def _on_export_done(self, dlg, path: str, duration: float) -> None:
+        dlg.close()
+        self.btn_export.setEnabled(True)
+        box = QMessageBox(self)
+        box.setWindowTitle("导出完成")
+        box.setIcon(QMessageBox.Information)
+        box.setText("导出完成")
+        box.setInformativeText(f"{os.path.basename(path)}\n时长 {format_time(duration)}")
+        open_btn = box.addButton("打开文件夹", QMessageBox.ActionRole)
+        box.addButton("关闭", QMessageBox.AcceptRole)
+        box.exec()
+        if box.clickedButton() is open_btn:
+            try:
+                subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+            except Exception:
+                pass
+
+    def _on_export_failed(self, dlg, message: str) -> None:
+        dlg.close()
+        self.btn_export.setEnabled(True)
+        QMessageBox.warning(self, "导出失败", message[:300])
+
+    # ------------------------------------------------------------------
+    def open_file(self, path: str | None = None) -> None:
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(
+                self, "打开音频文件", "",
+                "音频文件 (*.mp3 *.wav *.flac *.ogg *.m4a *.aac *.opus *.wma *.amr);;所有文件 (*.*)"
+            )
+        if not path:
+            return
+        self._load_path(path)
+
+    def _load_path(self, path: str) -> None:
+        self._src_path = path
+        self.artwork.set_loading(True)
+        self.lbl_title.setText(os.path.basename(path))
+        self.lbl_artist.setText("正在解码…")
+        self.lbl_dur.setText("0:00")
+        self.lbl_pos.setText("0:00")
+        self.wave.set_peaks(None)
+        self.progress.setValue(0.0, emit=False)
+
+        class Loader(QThread):
+            done = Signal(object)
+            failed = Signal(str)
+
+            def __init__(self, eng, p):
+                super().__init__()
+                self.eng, self.p = eng, p
+
+            def run(self):
+                try:
+                    self.eng.load(self.p)
+                    self.done.emit(self.p)
+                except Exception as exc:  # noqa: BLE001
+                    self.failed.emit(str(exc))
+
+        self._load_thread = Loader(self.engine, path)
+        self._load_thread.done.connect(self._on_loaded)
+        self._load_thread.failed.connect(self._on_load_failed)
+        self._load_thread.start()
+
+    def _on_loaded(self, path: str) -> None:
+        self.artwork.set_loading(False)
+        name = os.path.splitext(os.path.basename(path))[0]
+        title = name
+        artist = "未知艺术家"
+        if " - " in name:
+            artist, title = name.split(" - ", 1)
+        self.lbl_title.setText(title)
+        self.lbl_artist.setText(artist)
+        self.artwork.set_track(title)
+        self.wave.set_peaks(self.engine.peaks())
+        self._on_duration(self.engine.duration)
+        self.engine.play()
+
+    def _on_load_failed(self, message: str) -> None:
+        self.artwork.set_loading(False)
+        self.lbl_artist.setText(f"加载失败：{message[:60]}")
+
+    # ------------------------------------------------------------------
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        for url in event.mimeData().urls():
+            if url.isLocalFile():
+                self._load_path(url.toLocalFile())
+                break
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        if key == Qt.Key_Space:
+            self.engine.toggle()
+        elif key == Qt.Key_Left:
+            self._seek_relative(-5.0)
+        elif key == Qt.Key_Right:
+            self._seek_relative(5.0)
+        elif key == Qt.Key_O and event.modifiers() & Qt.ControlModifier:
+            self.open_file()
+        else:
+            super().keyPressEvent(event)
+
+    def closeEvent(self, event):
+        self.engine.close()
+        super().closeEvent(event)
