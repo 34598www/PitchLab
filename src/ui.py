@@ -6,10 +6,13 @@ import os
 import random
 import subprocess
 
+import numpy as np
+
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QImage,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -29,7 +32,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -51,6 +53,104 @@ def format_time(seconds: float) -> str:
     if h:
         return f"{h}:{m:02d}:{s:02d}"
     return f"{m}:{s:02d}"
+
+
+# ---------------------------------------------------------------------------
+# brushed metal helpers (skeuomorphic buttons)
+# ---------------------------------------------------------------------------
+
+_BRUSH_CACHE: dict[tuple[int, int, float], QPixmap] = {}
+
+
+def _brushed_pixmap(width: int, height: int, dpr: float) -> QPixmap:
+    """Horizontal brushed-metal streaks, cached per size."""
+    key = (max(1, int(width)), max(1, int(height)), round(float(dpr), 2))
+    pm = _BRUSH_CACHE.get(key)
+    if pm is not None:
+        return pm
+    pw, ph = max(4, int(width * dpr)), max(4, int(height * dpr))
+    rng = np.random.default_rng(20260117)
+    cols = max(2, (pw + 25) // 26)
+    coarse = rng.normal(0.0, 1.0, size=(ph, cols))
+    stripes = np.repeat(coarse, 26, axis=1)[:, :pw]
+    if ph > 2:
+        stripes[1:-1] = (stripes[:-2] + 2 * stripes[1:-1] + stripes[2:]) * 0.25
+    alpha = np.clip(np.abs(stripes) * 34, 0, 42).astype(np.uint8)
+    rgba = np.zeros((ph, pw, 4), dtype=np.uint8)
+    rgba[..., :3] = np.where((stripes > 0)[..., None], 255, 0)
+    rgba[..., 3] = alpha
+    img = QImage(rgba.tobytes(), pw, ph, pw * 4, QImage.Format_RGBA8888).copy()
+    pm = QPixmap.fromImage(img)
+    pm.setDevicePixelRatio(dpr)
+    _BRUSH_CACHE[key] = pm
+    return pm
+
+
+def paint_metal(p: QPainter, rect: QRectF, radius: float, *,
+                checked: bool = False, pressed: bool = False,
+                hover: bool = False, enabled: bool = True) -> None:
+    """Paint a brushed-metal rounded button body (shadow, gradient, streaks, bevel)."""
+    r = QRectF(rect)
+    dpr = p.device().devicePixelRatio() if p.device() is not None else 1.0
+    p.setRenderHint(QPainter.Antialiasing, True)
+
+    # soft drop shadow
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(0, 0, 0, 95))
+    p.drawRoundedRect(r.translated(0, 1.6), radius, radius)
+
+    body = r.adjusted(0.8, 0.8, -0.8, -1.6)
+    rad = max(1.0, min(radius, body.height() / 2))
+    path = QPainterPath()
+    path.addRoundedRect(body, rad, rad)
+
+    p.save()
+    p.setClipPath(path)
+    grad = QLinearGradient(body.topLeft(), body.bottomLeft())
+    if not enabled:
+        stops = [(0.0, "#5a6664"), (0.5, "#48534f"), (1.0, "#394440")]
+    elif checked:
+        stops = [(0.0, "#8ff0dd"), (0.35, "#4cb8a8"), (0.7, "#2d7f74"), (1.0, "#1c554e")]
+    elif pressed:
+        stops = [(0.0, "#93a09d"), (0.4, "#a9b6b3"), (0.75, "#bfcbc8"), (1.0, "#d3ddda")]
+    else:
+        stops = [(0.0, "#e9f0ee"), (0.30, "#cbd6d3"), (0.58, "#a9b7b4"),
+                 (0.82, "#8e9c99"), (1.0, "#6c7a77")]
+    for pos, col in stops:
+        grad.setColorAt(pos, QColor(col))
+    p.fillPath(path, grad)
+
+    tex = _brushed_pixmap(int(body.width()), int(body.height()), dpr)
+    p.setOpacity(0.55 if not checked else 0.26)
+    p.drawPixmap(body.topLeft(), tex)
+    p.setOpacity(1.0)
+
+    if not pressed:
+        hl = QLinearGradient(body.topLeft(), QPointF(body.left(), body.top() + body.height() * 0.55))
+        hl.setColorAt(0.0, QColor(255, 255, 255, 115))
+        hl.setColorAt(1.0, QColor(255, 255, 255, 0))
+        p.fillPath(path, hl)
+
+    sh = QLinearGradient(QPointF(body.left(), body.bottom() - body.height() * 0.5), body.bottomLeft())
+    sh.setColorAt(0.0, QColor(0, 0, 0, 0))
+    sh.setColorAt(1.0, QColor(0, 0, 0, 85 if not checked else 55))
+    p.fillPath(path, sh)
+
+    if hover and enabled and not pressed:
+        p.fillPath(path, QColor(255, 255, 255, 22))
+    p.restore()
+
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QColor(14, 22, 22, 230), 1.3))
+    p.drawPath(path)
+    p.setPen(QPen(QColor(255, 255, 255, 78 if not checked else 110), 1.0))
+    p.drawRoundedRect(body.adjusted(1.4, 1.4, -1.4, -1.4), max(0.5, rad - 1.4), max(0.5, rad - 1.4))
+
+
+def metal_text_color(checked: bool, enabled: bool = True) -> QColor:
+    if not enabled:
+        return QColor("#93a3a0")
+    return QColor("#0b2a25") if checked else QColor("#142220")
 
 
 class ValueSlider(QWidget):
@@ -135,14 +235,28 @@ class ValueSlider(QWidget):
             p.setPen(QPen(QColor(theme.TEXT_MUTED), 1.5))
             p.drawLine(QPointF(xc, tr.top() - 4), QPointF(xc, tr.bottom() + 4))
 
-        thumb_r = 8.0
+        # bevel highlight under the groove
+        p.setPen(QPen(QColor(255, 255, 255, 16), 1))
+        p.drawLine(QPointF(tr.left() + 2, tr.bottom() + 1.6), QPointF(tr.right() - 2, tr.bottom() + 1.6))
+
+        thumb_r = 8.5
+        cy = tr.center().y()
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(0, 0, 0, 60))
-        p.drawEllipse(QPointF(xv, tr.center().y() + 1), thumb_r, thumb_r)
+        p.setBrush(QColor(0, 0, 0, 95))
+        p.drawEllipse(QPointF(xv, cy + 1.4), thumb_r, thumb_r)
+        knob = QRadialGradient(QPointF(xv - 2.6, cy - 3.0), thumb_r * 1.9)
+        knob.setColorAt(0.0, QColor("#f7fbfa"))
+        knob.setColorAt(0.45, QColor("#bcc9c6"))
+        knob.setColorAt(0.8, QColor("#7f8d8a"))
+        knob.setColorAt(1.0, QColor("#485553"))
+        p.setBrush(knob)
+        p.drawEllipse(QPointF(xv, cy), thumb_r, thumb_r)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(16, 26, 25, 210), 1.0))
+        p.drawEllipse(QPointF(xv, cy), thumb_r - 0.4, thumb_r - 0.4)
+        p.setPen(Qt.NoPen)
         p.setBrush(self._accent)
-        p.drawEllipse(QPointF(xv, tr.center().y()), thumb_r - 1.5, thumb_r - 1.5)
-        p.setBrush(QColor(255, 255, 255, 235))
-        p.drawEllipse(QPointF(xv, tr.center().y()), thumb_r - 5, thumb_r - 5)
+        p.drawEllipse(QPointF(xv, cy), 2.1, 2.1)
 
     # -- interaction -------------------------------------------------
     def mousePressEvent(self, event):
@@ -191,32 +305,72 @@ class PlayButton(QAbstractButton):
         cx, cy = r.width() / 2, r.height() / 2
         radius = min(r.width(), r.height()) / 2 - 2
 
-        glow = QRadialGradient(QPointF(cx, cy - 6), radius * 1.35)
-        glow.setColorAt(0.0, QColor(255, 155, 98, 90))
-        glow.setColorAt(1.0, QColor(255, 155, 98, 0))
-        p.setPen(Qt.NoPen)
-        p.setBrush(glow)
-        p.drawEllipse(QPointF(cx, cy), radius * 1.3, radius * 1.3)
+        dpr = p.device().devicePixelRatio() if p.device() is not None else 1.0
 
-        base = QColor(theme.ACCENT)
-        if self._hover:
-            base = base.lighter(112)
-        p.setBrush(base)
+        # soft drop shadow
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 110))
+        p.drawEllipse(QPointF(cx, cy + 2.0), radius, radius)
+
+        # brushed metal outer ring
+        ring = QLinearGradient(QPointF(cx - radius, cy - radius), QPointF(cx + radius, cy + radius))
+        ring.setColorAt(0.0, QColor("#f4faf8"))
+        ring.setColorAt(0.32, QColor("#c5d1ce"))
+        ring.setColorAt(0.62, QColor("#8e9e9b"))
+        ring.setColorAt(1.0, QColor("#5b6966"))
+        p.setBrush(ring)
         p.drawEllipse(QPointF(cx, cy), radius, radius)
 
-        p.setBrush(QColor("#1B1410"))
+        tex = _brushed_pixmap(int(radius * 2), int(radius * 2), dpr)
+        clip = QPainterPath()
+        clip.addEllipse(QPointF(cx, cy), radius - 1, radius - 1)
+        p.save()
+        p.setClipPath(clip)
+        p.setOpacity(0.5)
+        p.drawPixmap(QPointF(cx - radius, cy - radius), tex)
+        p.setOpacity(1.0)
+        p.restore()
+
+        # enamel cap
+        inner_r = radius - 6.0
+        if self.isDown():
+            c0, c1, c2 = "#4fb7a7", "#1f6259", "#16443e"
+        elif self._hover:
+            c0, c1, c2 = "#93f3df", "#2f9a8b", "#1b5e55"
+        else:
+            c0, c1, c2 = "#7fe9d5", "#2b8c7f", "#194f48"
+        cap = QRadialGradient(QPointF(cx - inner_r * 0.35, cy - inner_r * 0.45), inner_r * 1.7)
+        cap.setColorAt(0.0, QColor(c0))
+        cap.setColorAt(0.55, QColor(c1))
+        cap.setColorAt(1.0, QColor(c2))
+        p.setPen(Qt.NoPen)
+        p.setBrush(cap)
+        p.drawEllipse(QPointF(cx, cy), inner_r, inner_r)
+
+        glossy = QRadialGradient(QPointF(cx - inner_r * 0.3, cy - inner_r * 0.5), inner_r * 0.95)
+        glossy.setColorAt(0.0, QColor(255, 255, 255, 85))
+        glossy.setColorAt(0.6, QColor(255, 255, 255, 12))
+        glossy.setColorAt(1.0, QColor(255, 255, 255, 0))
+        p.setBrush(glossy)
+        p.drawEllipse(QPointF(cx, cy), inner_r, inner_r)
+
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(10, 26, 24, 150), 1.4))
+        p.drawEllipse(QPointF(cx, cy), inner_r - 0.7, inner_r - 0.7)
+
+        p.setBrush(QColor("#08201d"))
         if self._playing:
-            bar_w, bar_h, gap = 7.5, 26, 8
+            bar_w, bar_h, gap = 6.5, 22, 7
             left = cx - gap / 2 - bar_w / 2
             p.drawRoundedRect(QRectF(left, cy - bar_h / 2, bar_w, bar_h), 3, 3)
             p.drawRoundedRect(QRectF(cx + gap / 2 - bar_w / 2, cy - bar_h / 2, bar_w, bar_h), 3, 3)
         else:
             path = QPainterPath()
-            path.moveTo(cx - 9, cy - 15)
-            path.lineTo(cx + 16, cy)
-            path.lineTo(cx - 9, cy + 15)
+            path.moveTo(cx - 8, cy - 13)
+            path.lineTo(cx + 14, cy)
+            path.lineTo(cx - 8, cy + 13)
             path.closeSubpath()
-            p.fillPath(path, QColor("#1B1410"))
+            p.fillPath(path, QColor("#08201d"))
 
 
 class ElidedLabel(QLabel):
@@ -245,7 +399,7 @@ class ElidedLabel(QLabel):
 
 
 class PillButton(QPushButton):
-    """Rounded pill button used for secondary actions."""
+    """Brushed-metal pill button."""
 
     def __init__(self, text: str, tip: str = "", checkable: bool = False, parent=None):
         super().__init__(text, parent)
@@ -254,19 +408,65 @@ class PillButton(QPushButton):
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.NoFocus)
         self.setMinimumHeight(34)
-        self.setStyleSheet(f"""
-            QPushButton {{
-                color: {theme.TEXT_DIM};
-                background: {theme.SURFACE};
-                border: none;
-                border-radius: 17px;
-                padding: 0 14px;
-                font-size: 12px;
-            }}
-            QPushButton:hover {{ background: {theme.SURFACE_2}; color: {theme.TEXT}; }}
-            QPushButton:checked {{ background: {theme.ACCENT_SOFT}; color: {theme.ACCENT}; }}
-            QPushButton:disabled {{ color: {theme.TEXT_MUTED}; }}
-        """)
+        self.setFont(theme.font(12, 500))
+
+    def sizeHint(self) -> QSize:
+        fm = self.fontMetrics()
+        return QSize(fm.horizontalAdvance(self.text()) + 32, max(30, self.minimumHeight()))
+
+    def enterEvent(self, event):
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect())
+        enabled = self.isEnabled()
+        paint_metal(p, r, (r.height() - 1.2) / 2,
+                    checked=self.isChecked(), pressed=self.isDown(),
+                    hover=self.underMouse() and enabled, enabled=enabled)
+        p.setPen(metal_text_color(self.isChecked(), enabled))
+        p.setFont(self.font())
+        p.drawText(r.adjusted(0, -1.6, 0, 0), Qt.AlignCenter, self.text())
+
+
+class MetalRoundButton(QAbstractButton):
+    """Small circular brushed-metal button (stepper +/-)."""
+
+    def __init__(self, text: str, tip: str = "", size: int = 30, parent=None):
+        super().__init__(parent)
+        self.setText(text)
+        self.setToolTip(tip)
+        self.setFixedSize(size, size)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+
+    def enterEvent(self, event):
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect())
+        paint_metal(p, r, (r.height() - 1.2) / 2,
+                    pressed=self.isDown(), hover=self.underMouse() and self.isEnabled(),
+                    enabled=self.isEnabled())
+        f = QFont(self.font())
+        f.setPixelSize(max(10, int(r.height() * 0.50)))
+        f.setWeight(QFont.Weight.DemiBold)
+        p.setFont(f)
+        p.setPen(metal_text_color(False, self.isEnabled()))
+        p.drawText(r.adjusted(0, -1.8, 0, 0), Qt.AlignCenter, self.text())
 
 
 class Artwork(QWidget):
@@ -578,8 +778,8 @@ class MainWindow(QMainWindow):
         # pitch card
         pitch_card = Card("音高 · PITCH")
         self.btn_link = PillButton("连结速度", "速度与音高联动：快放升调、慢放降调（磁带式）", checkable=True)
-        self.btn_link.setMinimumHeight(24)
-        self.btn_link.setStyleSheet(self.btn_link.styleSheet() + "QPushButton { font-size: 11px; padding: 0 10px; border-radius: 13px; }")
+        self.btn_link.setFixedHeight(24)
+        self.btn_link.setFont(theme.font(10, 500))
         pitch_card.add_header_widget(self.btn_link)
         pitch_row = QHBoxLayout()
         pitch_row.setSpacing(8)
@@ -624,15 +824,9 @@ class MainWindow(QMainWindow):
 
         bottom = QHBoxLayout()
         bottom.setSpacing(8)
-        self.btn_reset2 = QPushButton("重置")
-        self.btn_reset2.setCursor(Qt.PointingHandCursor)
-        self.btn_reset2.setStyleSheet(f"""
-            QPushButton {{
-                color: {theme.TEXT_DIM}; background: {theme.SURFACE};
-                border: none; border-radius: 9px; padding: 6px 12px; font-size: 11px;
-            }}
-            QPushButton:hover {{ background: {theme.SURFACE_2}; color: {theme.TEXT}; }}
-        """)
+        self.btn_reset2 = PillButton("重置", "重置速度与音高")
+        self.btn_reset2.setFixedHeight(30)
+        self.btn_reset2.setFont(theme.font(11, 500))
         self.lbl_volume_icon = QLabel("音量")
         self.lbl_volume_icon.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
         self.volume_slider = ValueSlider(0.0, 1.0, 0.85, step=0.01)
@@ -659,21 +853,8 @@ class MainWindow(QMainWindow):
         self.btn_pitch_minus.clicked.connect(lambda: self._nudge_pitch(-0.1))
         self.btn_pitch_plus.clicked.connect(lambda: self._nudge_pitch(+0.1))
 
-    def _step_button(self, text: str) -> QToolButton:
-        b = QToolButton()
-        b.setText(text)
-        b.setFixedSize(30, 30)
-        b.setCursor(Qt.PointingHandCursor)
-        b.setFocusPolicy(Qt.NoFocus)
-        b.setStyleSheet(f"""
-            QToolButton {{
-                color: {theme.TEXT}; background: {theme.SURFACE_2};
-                border: none; border-radius: 15px; font-size: 16px; font-weight: 600;
-            }}
-            QToolButton:hover {{ background: {theme.SURFACE_3}; }}
-            QToolButton:pressed {{ background: {theme.ACCENT_SOFT}; color: {theme.ACCENT}; }}
-        """)
-        return b
+    def _step_button(self, text: str) -> MetalRoundButton:
+        return MetalRoundButton(text, "微调", size=30)
 
     # ------------------------------------------------------------------
     def _connect_engine(self) -> None:
