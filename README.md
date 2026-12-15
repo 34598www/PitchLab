@@ -1,5 +1,7 @@
 # PitchLab
 
+[English](README.en.md)
+
 ![PitchLab icon](docs/icon.png)
 
 桌面端「变速变调播放器」：实时改变音频的**速度**与**音高**，带播放控制、音高连结和文件导出。
