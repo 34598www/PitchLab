@@ -21,6 +21,7 @@
 | 功能 | 说明 |
 | --- | --- |
 | 打开音频 | 拖拽文件或点「打开」；mp3 / wav / flac / ogg 原生支持，m4a 等可配合 ffmpeg |
+| 曲目标签 | 读取内嵌的标题、艺术家与专辑封面；没有标签时回退到文件名 |
 | 播放控制 | 空格播放/暂停、←/→ 快退快进 5 秒、进度条拖动、循环播放 |
 | 速度 | 0.25× ~ 4.00×，滑杆 / ± 按钮，实时生效 |
 | 音高 | ±24 半音，可独立调节 |
@@ -69,6 +70,7 @@ python src\tests\test_dsp.py        # 变速/变调的频率与时长精度
 python src\tests\test_engine.py     # 播放/seek/变速/暂停/循环/结束
 python src\tests\test_export.py     # WAV/MP3 导出与取消
 python src\tests\test_export_timing.py  # 延迟补偿、尾部补齐与防削波
+python src\tests\test_metadata.py   # ID3/专辑封面元数据与回退
 python src\tests\test_ui_export.py  # 界面导出路径（离屏）
 ```
 

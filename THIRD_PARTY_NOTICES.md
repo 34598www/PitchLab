@@ -15,6 +15,7 @@ It uses the following third-party components. Their licenses remain in effect.
 | NumPy | BSD-3-Clause | Numeric arrays | bundled package |
 | python-sounddevice | MIT | PortAudio binding | Python package |
 | python-soundfile | BSD-3-Clause | libsndfile binding | Python package |
+| TinyTag | MIT | Embedded title / artist / cover-art metadata | Python package |
 | PyInstaller | GPL-2.0 with bootloader exception | Packaging | build-time only |
 
 Optional: FFmpeg (not bundled) can be placed next to the executable to decode
@@ -31,6 +32,7 @@ build you use.
 - libsoxr (LGPL-2.1): https://sourceforge.net/p/soxr/code/ci/master/tree/COPYING
 - PortAudio (MIT): https://www.portaudio.com/license.html
 - NumPy (BSD-3-Clause): https://numpy.org/doc/stable/license.html
+- TinyTag (MIT): `THIRD_PARTY_LICENSES/tinytag.txt`
 
 ## LGPL compliance note
 

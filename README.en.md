@@ -19,6 +19,7 @@ A desktop time-stretch and pitch-shift player for Windows: change the speed and 
 | Feature | Description |
 | --- | --- |
 | Open audio | Drag a file or click Open; mp3 / wav / flac / ogg are supported natively, m4a and similar formats via ffmpeg |
+| Track info | Reads embedded title, artist and album cover; falls back to the filename when tags are absent |
 | Playback | Space play/pause, ←/→ seek 5 seconds, progress drag, loop |
 | Speed | 0.25× – 4.00× via slider or ± buttons, applied in real time |
 | Pitch | ±24 semitones, independent of speed |
@@ -68,6 +69,7 @@ python src\tests\test_dsp.py        # speed/pitch frequency and duration accurac
 python src\tests\test_engine.py     # playback / seek / speed / pause / loop / end
 python src\tests\test_export.py     # WAV/MP3 export and cancellation
 python src\tests\test_export_timing.py  # latency compensation, tail flush, peak safety
+python src\tests\test_metadata.py   # ID3/cover-art metadata and fallback
 python src\tests\test_ui_export.py  # UI export path (offscreen)
 ```
 

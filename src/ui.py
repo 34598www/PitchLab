@@ -40,6 +40,7 @@ import theme
 from engine import PlayerEngine, waveform_peaks
 from exporter import ExportCancelled, export_file
 from i18n import T
+from metadata import TrackMeta, read_track_meta
 
 
 # ---------------------------------------------------------------------------
@@ -478,9 +479,15 @@ class Artwork(QWidget):
         self._title = ""
         self._loading = False
         self._hover = False
+        self._cover = QImage()
 
-    def set_track(self, title: str) -> None:
+    def set_track(self, title: str, cover: bytes | None = None) -> None:
         self._title = title or ""
+        self._cover = QImage()
+        if cover:
+            image = QImage.fromData(cover)
+            if not image.isNull():
+                self._cover = image
         random.seed(hash(self._title) & 0xFFFFFFFF)
         self._seed = random.randint(0, 359)
         self.update()
@@ -498,28 +505,42 @@ class Artwork(QWidget):
         path.addRoundedRect(r, 20, 20)
         p.setClipPath(path)
 
-        hue = 150 + (self._seed % 60)        # cool teal family
-        top = QColor.fromHsv(hue, 112, 84)
-        bottom = QColor.fromHsv((hue + 14) % 360, 170, 32)
-        grad = QLinearGradient(r.topLeft(), r.bottomRight())
-        grad.setColorAt(0.0, top)
-        grad.setColorAt(1.0, bottom)
-        p.fillPath(path, grad)
+        if not self._cover.isNull():
+            dpr = self.devicePixelRatioF()
+            target_w = max(1, int(round(r.width() * dpr)))
+            target_h = max(1, int(round(r.height() * dpr)))
+            image = self._cover.scaled(
+                target_w,
+                target_h,
+                Qt.KeepAspectRatioByExpanding,
+                Qt.SmoothTransformation,
+            )
+            sx = max(0, (image.width() - target_w) // 2)
+            sy = max(0, (image.height() - target_h) // 2)
+            p.drawImage(r, image, QRectF(sx, sy, target_w, target_h))
+        else:
+            hue = 150 + (self._seed % 60)        # cool teal family
+            top = QColor.fromHsv(hue, 112, 84)
+            bottom = QColor.fromHsv((hue + 14) % 360, 170, 32)
+            grad = QLinearGradient(r.topLeft(), r.bottomRight())
+            grad.setColorAt(0.0, top)
+            grad.setColorAt(1.0, bottom)
+            p.fillPath(path, grad)
 
-        glow = QRadialGradient(QPointF(r.center().x() - 30, r.center().y() - 40), r.width() * 0.8)
-        glow.setColorAt(0.0, QColor(255, 255, 255, 46))
-        glow.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.fillPath(path, glow)
+            glow = QRadialGradient(QPointF(r.center().x() - 30, r.center().y() - 40), r.width() * 0.8)
+            glow.setColorAt(0.0, QColor(255, 255, 255, 46))
+            glow.setColorAt(1.0, QColor(255, 255, 255, 0))
+            p.fillPath(path, glow)
 
-        p.setPen(QPen(QColor(255, 255, 255, 40), 1.2))
-        for i in range(1, 5):
-            p.drawEllipse(r.center(), r.width() * 0.16 * i, r.width() * 0.16 * i)
+            p.setPen(QPen(QColor(255, 255, 255, 40), 1.2))
+            for i in range(1, 5):
+                p.drawEllipse(r.center(), r.width() * 0.16 * i, r.width() * 0.16 * i)
 
-        p.setPen(QColor(255, 255, 255, 235))
-        f = theme.font(46)
-        f.setWeight(QFont.Weight.Light)
-        p.setFont(f)
-        p.drawText(r, Qt.AlignCenter, "♪")
+            p.setPen(QColor(255, 255, 255, 235))
+            f = theme.font(46)
+            f.setWeight(QFont.Weight.Light)
+            p.setFont(f)
+            p.drawText(r, Qt.AlignCenter, "♪")
 
         p.setClipping(False)
         p.setBrush(Qt.NoBrush)
@@ -1102,7 +1123,7 @@ class MainWindow(QMainWindow):
             def run(self):
                 try:
                     self.eng.load(self.p)
-                    self.done.emit(self.p)
+                    self.done.emit({"path": self.p, "meta": read_track_meta(self.p)})
                 except Exception as exc:  # noqa: BLE001
                     self.failed.emit(str(exc))
 
@@ -1111,16 +1132,24 @@ class MainWindow(QMainWindow):
         self._load_thread.failed.connect(self._on_load_failed)
         self._load_thread.start()
 
-    def _on_loaded(self, path: str) -> None:
+    def _on_loaded(self, result) -> None:
         self.artwork.set_loading(False)
+        if isinstance(result, dict):
+            path = str(result.get("path") or "")
+            meta = result.get("meta") or TrackMeta()
+        else:
+            path = str(result or "")
+            meta = TrackMeta()
         name = os.path.splitext(os.path.basename(path))[0]
-        title = name
-        artist = T("未知艺术家", "Unknown artist")
+        file_title = name
+        file_artist = T("未知艺术家", "Unknown artist")
         if " - " in name:
-            artist, title = name.split(" - ", 1)
+            file_artist, file_title = name.split(" - ", 1)
+        title = meta.title or file_title
+        artist = meta.artist or file_artist
         self.lbl_title.setText(title)
         self.lbl_artist.setText(artist)
-        self.artwork.set_track(title)
+        self.artwork.set_track(title, meta.cover)
         self.wave.set_peaks(self.engine.peaks())
         self._on_duration(self.engine.duration)
         self.engine.play()

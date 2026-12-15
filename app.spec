@@ -4,6 +4,11 @@ from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 datas = []
 datas += [("src/assets/icon.png", "assets")]
+datas += [
+    ("LICENSE", "."),
+    ("THIRD_PARTY_NOTICES.md", "."),
+    ("THIRD_PARTY_LICENSES", "THIRD_PARTY_LICENSES"),
+]
 binaries = [("native/smstretch.dll", ".")]
 datas += collect_data_files("_sounddevice_data")
 binaries += collect_dynamic_libs("_sounddevice_data")
@@ -20,6 +25,8 @@ hiddenimports = [
     "engine",
     "theme",
     "ui",
+    "metadata",
+    "tinytag",
 ]
 
 a = Analysis(
