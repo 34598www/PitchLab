@@ -35,6 +35,14 @@ class ExportResult:
     frames: int
 
 
+def _same_file(a: str, b: str) -> bool:
+    """True when writing b would clobber a (relative paths/symlinks included)."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
 def _mp3_writer(path: str, sample_rate: int):
     if not _HAS_LAME:
         raise RuntimeError(
@@ -86,15 +94,28 @@ def export_file(
 
     The DSP has an input/output latency; the rendered stream is trimmed by that
     amount and flushed with silence so the exported audio stays aligned with the
-    source and keeps the expected duration.  A peak guard then lowers the whole
+    source and keeps the expected duration. A peak guard then lowers the whole
     render if necessary so a 16-bit export cannot clip.
+
+    The final file is written to a temporary sibling and swapped into place only
+    after a successful close, so an existing target is preserved on failure or
+    cancellation. Writing onto the currently open source file is rejected.
     """
+    if _same_file(src_path, out_path):
+        raise ValueError(
+            T(
+                "输出路径不能与当前打开的音频文件相同",
+                "The output path must not be the currently open audio file.",
+            )
+        )
+
     info = sf.info(src_path)
     sr = int(info.samplerate)
     data, sr = decode_file(src_path, sr)
     total = len(data)
 
     ext = os.path.splitext(out_path)[1].lower()
+    output_ext = ext if ext in (".wav", ".mp3", ".flac") else ".wav"
 
     st = Stretcher(2, sr)
     st.set_speed(speed)
@@ -106,16 +127,16 @@ def export_file(
     target_frames = int(total / effective_speed)
 
     tmp_dir = os.path.dirname(os.path.abspath(out_path)) or "."
-    tmp_fd, tmp_path = tempfile.mkstemp(prefix=".pitchlab-", suffix=".wav", dir=tmp_dir)
-    os.close(tmp_fd)
+    float_fd, float_path = tempfile.mkstemp(prefix=".pitchlab-", suffix=".wav", dir=tmp_dir)
+    os.close(float_fd)
+    final_tmp_path: str | None = None
 
     peak = 0.0
     written = 0
-    output_started = False
 
     try:
         with sf.SoundFile(
-            tmp_path, mode="w", samplerate=sr, channels=2, subtype="FLOAT", format="WAV"
+            float_path, mode="w", samplerate=sr, channels=2, subtype="FLOAT", format="WAV"
         ) as tmp:
             skip = int(delay_frames)
 
@@ -169,17 +190,20 @@ def export_file(
         if peak > PEAK_CEILING:
             gain = PEAK_CEILING / peak
 
+        final_fd, final_tmp_path = tempfile.mkstemp(
+            prefix=".pitchlab-out-", suffix=output_ext, dir=tmp_dir
+        )
+        os.close(final_fd)
         if ext == ".mp3":
-            write, close = _mp3_writer(out_path, sr)
+            write, close = _mp3_writer(final_tmp_path, sr)
         elif ext == ".flac":
-            write, close = _sf_writer(out_path, sr, "PCM_16")
+            write, close = _sf_writer(final_tmp_path, sr, "PCM_16")
         else:
-            write, close = _sf_writer(out_path, sr, "PCM_16")
+            write, close = _sf_writer(final_tmp_path, sr, "PCM_16")
 
-        output_started = True
         frames_written = 0
         try:
-            with sf.SoundFile(tmp_path, mode="r") as tmp_in:
+            with sf.SoundFile(float_path, mode="r") as tmp_in:
                 while True:
                     if cancel_cb is not None and cancel_cb():
                         raise ExportCancelled()
@@ -200,19 +224,19 @@ def export_file(
                 pass
             raise
 
+        # Swap only after the new file is fully written and closed. The old
+        # target survives cancellation or any encoder failure.
+        os.replace(final_tmp_path, out_path)
+        final_tmp_path = None
+
         if progress_cb is not None:
             progress_cb(1.0)
         return ExportResult(path=out_path, duration=frames_written / sr, frames=frames_written)
-    except Exception:
-        if output_started:
-            try:
-                os.remove(out_path)
-            except OSError:
-                pass
-        raise
     finally:
         st.close()
-        try:
-            os.remove(tmp_path)
-        except OSError:
-            pass
+        for temp_path in (float_path, final_tmp_path):
+            if temp_path:
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass

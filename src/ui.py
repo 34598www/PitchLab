@@ -1022,11 +1022,18 @@ class MainWindow(QMainWindow):
             ext = ".mp3" if "MP3" in selected else (".flac" if "FLAC" in selected else ".wav")
             path += ext
 
-        if os.path.exists(path):
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+        if os.path.normcase(os.path.realpath(path)) == os.path.normcase(
+            os.path.realpath(self._src_path)
+        ):
+            QMessageBox.warning(
+                self,
+                T("导出", "Export"),
+                T(
+                    "输出文件不能与当前打开的音频文件相同",
+                    "The output file must not be the currently open audio file.",
+                ),
+            )
+            return
 
         dlg = QProgressDialog(T("正在导出…", "Exporting…"), T("取消", "Cancel"), 0, 100, self)
         dlg.setWindowTitle(T("导出", "Export"))

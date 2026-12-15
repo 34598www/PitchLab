@@ -1,5 +1,6 @@
 """Offline export test with synthetic audio: WAV / MP3 / cancel."""
 import os
+import shutil
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -53,6 +54,32 @@ try:
 except ExportCancelled:
     check("cancel raises", True)
 check("cancel removes partial", not os.path.exists(cancel_path))
+
+# An existing target must survive a cancelled export.
+kept_path = os.path.join(out_dir, "cancel_keep.wav")
+with open(kept_path, "wb") as fh:
+    fh.write(b"keep-me")
+calls["n"] = 0
+try:
+    export_file(DEMO, kept_path, 1.0, 0.0, cancel_cb=cancel_cb)
+    check("existing target cancel raises", False, "no exception")
+except ExportCancelled:
+    check("existing target cancel raises", True)
+with open(kept_path, "rb") as fh:
+    check("existing target preserved", fh.read() == b"keep-me")
+
+# Exporting over the opened source file is rejected before any deletion.
+same_path = os.path.join(out_dir, "export_same.wav")
+shutil.copyfile(DEMO, same_path)
+with open(same_path, "rb") as fh:
+    same_before = fh.read()
+try:
+    export_file(same_path, same_path, 1.0, 0.0)
+    check("same source rejected", False, "no exception")
+except ValueError:
+    check("same source rejected", True)
+with open(same_path, "rb") as fh:
+    check("same source preserved", fh.read() == same_before)
 
 print("EXPORT TEST", "OK" if not failed else f"FAILED {failed}")
 sys.exit(1 if failed else 0)

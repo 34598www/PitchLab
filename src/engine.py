@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import logging
 import subprocess
 import sys
 import threading
@@ -20,6 +21,8 @@ from PySide6.QtCore import QObject, Signal
 
 from i18n import T
 from stretch import Stretcher
+
+_LOGGER = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # decoding
@@ -125,6 +128,10 @@ class PlayerEngine(QObject):
         self._stop = False
 
         self._pos = 0            # input frame position
+        self._seek_epoch = 0
+        self._flush_left = 0
+        self._draining = False
+        self._dropped_frames = 0
         self._ring = np.zeros(0, dtype=np.float32)
         self._ring_cap = 0
         self._w = 0
@@ -188,6 +195,9 @@ class PlayerEngine(QObject):
             self._sr = sr
             self._duration = len(data) / sr
             self._pos = 0
+            self._flush_left = 0
+            self._draining = False
+            self._seek_epoch += 1
             self._make_ring()
             if self._stream is None:
                 self._open_stream()
@@ -238,19 +248,24 @@ class PlayerEngine(QObject):
                 outdata[n:].fill(0)
                 self.underruns += 1
 
-    def _push(self, block: np.ndarray) -> None:
+    def _push_locked(self, block: np.ndarray) -> None:
         n = len(block)
         if n == 0:
             return
+        if self._count + n > self._ring_cap:
+            self._dropped_frames += n
+            _LOGGER.warning("ring buffer full; dropped %d frames", n)
+            return
+        first = min(n, self._ring_cap - self._w)
+        self._ring[self._w:self._w + first] = block[:first]
+        if n - first > 0:
+            self._ring[:n - first] = block[first:]
+        self._w = (self._w + n) % self._ring_cap
+        self._count += n
+
+    def _push(self, block: np.ndarray) -> None:
         with self._lock:
-            if self._count + n > self._ring_cap:
-                return  # drop, should not happen
-            first = min(n, self._ring_cap - self._w)
-            self._ring[self._w:self._w + first] = block[:first]
-            if n - first > 0:
-                self._ring[:n - first] = block[first:]
-            self._w = (self._w + n) % self._ring_cap
-            self._count += n
+            self._push_locked(block)
 
     def _free(self) -> int:
         with self._lock:
@@ -272,6 +287,49 @@ class PlayerEngine(QObject):
                 if not self._playing or self._audio is None:
                     time.sleep(0.01)
                     continue
+
+                # Input is done. Keep consuming silence until the DSP's
+                # latency tail has come out, then wait for the audio callback
+                # to drain the ring buffer before reporting finished.
+                if self._draining:
+                    with self._audio_lock:
+                        if not self._draining:
+                            continue
+                        epoch = self._seek_epoch
+                        with self._lock:
+                            empty = self._count == 0
+                    if empty:
+                        with self._audio_lock:
+                            if epoch != self._seek_epoch or not self._draining:
+                                continue
+                            self._playing = False
+                        self.stateChanged.emit(False)
+                        self.finished.emit()
+                    else:
+                        time.sleep(0.004)
+                    continue
+
+                if self._flush_left > 0:
+                    if self._count >= self._target_frames:
+                        time.sleep(0.004)
+                        continue
+                    with self._audio_lock:
+                        if self._flush_left <= 0:
+                            continue
+                        n = min(self.BLOCK, self._flush_left)
+                        epoch = self._seek_epoch
+                        out = self._stretcher.process(np.zeros((n, 2), dtype=np.float32))
+                        self._flush_left -= n
+                        if self._flush_left <= 0:
+                            self._draining = True
+                    if len(out):
+                        if self._volume != 1.0:
+                            out = out * self._volume
+                        with self._lock:
+                            if epoch == self._seek_epoch:
+                                self._push_locked(out)
+                    continue
+
                 # keep roughly TARGET_SECONDS buffered: low latency, no starvation
                 if self._count >= self._target_frames:
                     time.sleep(0.004)
@@ -281,37 +339,49 @@ class PlayerEngine(QObject):
                 if self._free() < need:
                     time.sleep(0.004)
                     continue
-                # apply pending parameters on the audio thread
-                if self._pending_speed != self._speed:
-                    self._speed = self._pending_speed
-                    if self._stretcher:
-                        self._stretcher.set_speed(self._speed)
-                if self._pending_pitch != self._pitch:
-                    self._pitch = self._pending_pitch
-                    if self._stretcher:
-                        self._stretcher.set_transpose(self._pitch)
+
                 if self._pending_volume != self._volume:
                     self._volume = self._pending_volume
 
-                block = self._next_block()
-                if block is None:
-                    if self._loop:
-                        self._pos = 0
-                        with self._audio_lock:
-                            self._stretcher.reset()
-                            self._stretcher.prime()
-                        continue
-                    self._playing = False
-                    self.stateChanged.emit(False)
-                    self.finished.emit()
-                    continue
-
                 with self._audio_lock:
+                    # apply pending parameters on the audio thread
+                    if self._pending_speed != self._speed:
+                        self._speed = self._pending_speed
+                        if self._stretcher:
+                            self._stretcher.set_speed(self._speed)
+                    if self._pending_pitch != self._pitch:
+                        self._pitch = self._pending_pitch
+                        if self._stretcher:
+                            self._stretcher.set_transpose(self._pitch)
+
+                    epoch = self._seek_epoch
+                    block = self._next_block()
+                    if block is None:
+                        if self._loop:
+                            self._pos = 0
+                            if self._stretcher:
+                                self._stretcher.reset()
+                                self._stretcher.prime()
+                            continue
+                        if self._stretcher:
+                            in_lat, out_lat = self._stretcher.latency()
+                            self._flush_left = max(
+                                0,
+                                int(round(in_lat + out_lat * self._speed)) + self.BLOCK,
+                            )
+                        else:
+                            self._flush_left = 0
+                        if self._flush_left <= 0:
+                            self._draining = True
+                        continue
                     out = self._stretcher.process(block)
+
                 if len(out):
                     if self._volume != 1.0:
                         out = out * self._volume
-                    self._push(out)
+                    with self._lock:
+                        if epoch == self._seek_epoch:
+                            self._push_locked(out)
             except Exception as exc:  # pragma: no cover - defensive
                 import traceback
 
@@ -360,13 +430,16 @@ class PlayerEngine(QObject):
         if self._audio is None:
             return
         seconds = max(0.0, min(seconds, self._duration))
-        self._pos = int(seconds * self._sr)
         with self._audio_lock:
+            self._pos = int(seconds * self._sr)
+            self._flush_left = 0
+            self._draining = False
             if self._stretcher is not None:
                 self._stretcher.reset()
                 self._stretcher.prime()
-        with self._lock:
-            self._w = self._r = self._count = 0
+            with self._lock:
+                self._seek_epoch += 1
+                self._w = self._r = self._count = 0
         self.positionChanged.emit(self.position())
 
     def set_speed(self, speed: float) -> None:
