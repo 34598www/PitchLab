@@ -25,7 +25,7 @@
 | 速度 | 0.25× ~ 4.00×，滑杆 / ± 按钮，实时生效 |
 | 音高 | ±24 半音，可独立调节 |
 | 音高连结 | 打开「连结速度」后速度与音高联动，`pitch = 12·log2(speed)` |
-| 导出 | 把当前速度/音高渲染成 WAV / MP3（320 kbps）/ FLAC，带进度与取消 |
+| 导出 | 把当前速度/音高渲染成 WAV / MP3（320 kbps）/ FLAC，带进度与取消；自动补偿处理延迟，并在必要时整段留峰值余量以避免削波（不改音色） |
 | 音量 | 底部滑杆 |
 
 快捷键：`空格` 播放/暂停 · `←`/`→` 快退/快进 5 秒 · `Ctrl+O` 打开文件。
@@ -68,6 +68,7 @@ python -m PyInstaller --noconfirm --clean app.spec
 python src\tests\test_dsp.py        # 变速/变调的频率与时长精度
 python src\tests\test_engine.py     # 播放/seek/变速/暂停/循环/结束
 python src\tests\test_export.py     # WAV/MP3 导出与取消
+python src\tests\test_export_timing.py  # 延迟补偿、尾部补齐与防削波
 python src\tests\test_ui_export.py  # 界面导出路径（离屏）
 ```
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from dataclasses import dataclass
 
 import numpy as np
@@ -20,6 +21,7 @@ from i18n import T
 from stretch import Stretcher
 
 BLOCK = 4096
+PEAK_CEILING = 10 ** (-0.3 / 20.0)  # avoid 0 dBFS clipping in the final 16-bit file
 
 
 class ExportCancelled(Exception):
@@ -80,48 +82,137 @@ def export_file(
     progress_cb=None,
     cancel_cb=None,
 ) -> ExportResult:
-    """Render `src_path` with the given speed (1.0 = original) and pitch (semitones)."""
+    """Render `src_path` with the given speed (1.0 = original) and pitch (semitones).
+
+    The DSP has an input/output latency; the rendered stream is trimmed by that
+    amount and flushed with silence so the exported audio stays aligned with the
+    source and keeps the expected duration.  A peak guard then lowers the whole
+    render if necessary so a 16-bit export cannot clip.
+    """
     info = sf.info(src_path)
     sr = int(info.samplerate)
     data, sr = decode_file(src_path, sr)
     total = len(data)
 
     ext = os.path.splitext(out_path)[1].lower()
-    if ext == ".mp3":
-        write, close = _mp3_writer(out_path, sr)
-    elif ext == ".flac":
-        write, close = _sf_writer(out_path, sr, "PCM_16")
-    else:
-        write, close = _sf_writer(out_path, sr, "PCM_16")
 
     st = Stretcher(2, sr)
     st.set_speed(speed)
     st.set_transpose(pitch)
+    effective_speed = st.speed
     st.prime()
+    input_latency, output_latency = st.latency()
+    delay_frames = int(round(input_latency / effective_speed + output_latency))
+    target_frames = int(total / effective_speed)
 
-    frames_written = 0
-    pos = 0
+    tmp_dir = os.path.dirname(os.path.abspath(out_path)) or "."
+    tmp_fd, tmp_path = tempfile.mkstemp(prefix=".pitchlab-", suffix=".wav", dir=tmp_dir)
+    os.close(tmp_fd)
+
+    peak = 0.0
+    written = 0
+    output_started = False
+
     try:
-        while pos < total:
-            if cancel_cb is not None and cancel_cb():
-                raise ExportCancelled()
-            block = data[pos:pos + BLOCK]
-            pos += len(block)
-            out = st.process(block)
-            if len(out):
-                write(out)
-                frames_written += len(out)
-            if progress_cb is not None:
-                progress_cb(min(1.0, pos / max(1, total)))
-    finally:
-        st.close()
-        if cancel_cb is not None and cancel_cb():
+        with sf.SoundFile(
+            tmp_path, mode="w", samplerate=sr, channels=2, subtype="FLOAT", format="WAV"
+        ) as tmp:
+            skip = int(delay_frames)
+
+            def emit(block: np.ndarray) -> None:
+                nonlocal skip, written, peak
+                if skip:
+                    n = min(skip, len(block))
+                    block = block[n:]
+                    skip -= n
+                if len(block) == 0 or written >= target_frames:
+                    return
+                block = block[:target_frames - written]
+                peak = max(peak, float(np.max(np.abs(block))))
+                tmp.write(block)
+                written += len(block)
+
+            pos = 0
+            while pos < total:
+                if cancel_cb is not None and cancel_cb():
+                    raise ExportCancelled()
+                block = data[pos:pos + BLOCK]
+                pos += len(block)
+                emit(st.process(block))
+                if progress_cb is not None:
+                    progress_cb(0.85 * min(1.0, pos / max(1, total)))
+
+            # The tail of the source is still in flight after the last input block.
+            # Feed silence until the delayed tail has come out and target duration
+            # has been written.
+            silence = np.zeros((BLOCK, 2), dtype=np.float32)
+            idle_blocks = 0
+            while written < target_frames:
+                if cancel_cb is not None and cancel_cb():
+                    raise ExportCancelled()
+                out = st.process(silence)
+                if len(out) == 0:
+                    idle_blocks += 1
+                    if idle_blocks > 100:
+                        break
+                else:
+                    idle_blocks = 0
+                emit(out)
+
+            # Defensive fallback; normally the loop above produces exactly enough.
+            while written < target_frames:
+                n = min(BLOCK, target_frames - written)
+                tmp.write(np.zeros((n, 2), dtype=np.float32))
+                written += n
+
+        gain = 1.0
+        if peak > PEAK_CEILING:
+            gain = PEAK_CEILING / peak
+
+        if ext == ".mp3":
+            write, close = _mp3_writer(out_path, sr)
+        elif ext == ".flac":
+            write, close = _sf_writer(out_path, sr, "PCM_16")
+        else:
+            write, close = _sf_writer(out_path, sr, "PCM_16")
+
+        output_started = True
+        frames_written = 0
+        try:
+            with sf.SoundFile(tmp_path, mode="r") as tmp_in:
+                while True:
+                    if cancel_cb is not None and cancel_cb():
+                        raise ExportCancelled()
+                    block = tmp_in.read(BLOCK, dtype="float32", always_2d=True)
+                    if len(block) == 0:
+                        break
+                    if gain != 1.0:
+                        block *= gain
+                    write(block)
+                    frames_written += len(block)
+                    if progress_cb is not None:
+                        progress_cb(0.85 + 0.15 * frames_written / max(1, target_frames))
             close()
+        except Exception:
+            try:
+                close()
+            except Exception:
+                pass
+            raise
+
+        if progress_cb is not None:
+            progress_cb(1.0)
+        return ExportResult(path=out_path, duration=frames_written / sr, frames=frames_written)
+    except Exception:
+        if output_started:
             try:
                 os.remove(out_path)
             except OSError:
                 pass
-            raise ExportCancelled()
-        close()
-
-    return ExportResult(path=out_path, duration=frames_written / sr, frames=frames_written)
+        raise
+    finally:
+        st.close()
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass

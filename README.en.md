@@ -23,7 +23,7 @@ A desktop time-stretch and pitch-shift player for Windows: change the speed and 
 | Speed | 0.25× – 4.00× via slider or ± buttons, applied in real time |
 | Pitch | ±24 semitones, independent of speed |
 | Linked pitch | Enable "Link speed" to couple speed and pitch; `pitch = 12·log2(speed)` |
-| Export | Render the current speed/pitch to WAV / MP3 (320 kbps) / FLAC, with progress and cancel |
+| Export | Render the current speed/pitch to WAV / MP3 (320 kbps) / FLAC, with progress and cancel; compensates DSP latency and applies gain-only headroom when needed to prevent clipping (no tone change) |
 | Volume | Slider at the bottom |
 
 Shortcuts: `Space` play/pause · `←`/`→` seek 5 seconds · `Ctrl+O` open a file.
@@ -67,6 +67,7 @@ python -m PyInstaller --noconfirm --clean app.spec
 python src\tests\test_dsp.py        # speed/pitch frequency and duration accuracy
 python src\tests\test_engine.py     # playback / seek / speed / pause / loop / end
 python src\tests\test_export.py     # WAV/MP3 export and cancellation
+python src\tests\test_export_timing.py  # latency compensation, tail flush, peak safety
 python src\tests\test_ui_export.py  # UI export path (offscreen)
 ```
 
