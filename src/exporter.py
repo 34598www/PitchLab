@@ -16,6 +16,7 @@ except Exception:  # pragma: no cover
     _HAS_LAME = False
 
 from engine import decode_file
+from i18n import T
 from stretch import Stretcher
 
 BLOCK = 4096
@@ -34,7 +35,12 @@ class ExportResult:
 
 def _mp3_writer(path: str, sample_rate: int):
     if not _HAS_LAME:
-        raise RuntimeError("缺少 lameenc，无法导出 MP3；请改导出 WAV/FLAC")
+        raise RuntimeError(
+            T(
+                "缺少 lameenc，无法导出 MP3；请改导出 WAV/FLAC",
+                "lameenc is not available; cannot export MP3. Export WAV/FLAC instead.",
+            )
+        )
     enc = lameenc.Encoder()
     enc.set_bit_rate(320)
     enc.set_in_sample_rate(int(sample_rate))

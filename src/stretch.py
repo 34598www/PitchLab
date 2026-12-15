@@ -8,6 +8,8 @@ import sys
 
 import numpy as np
 
+from i18n import T
+
 _DLL_NAME = "smstretch.dll"
 
 
@@ -32,7 +34,12 @@ def _load_dll() -> ctypes.CDLL:
                 return ctypes.CDLL(path)
             except OSError as exc:  # pragma: no cover
                 last_error = exc
-    raise OSError(f"找不到 {_DLL_NAME}（已查找: {_candidate_dirs()}）{last_error or ''}")
+    raise OSError(
+        T(
+            f"找不到 {_DLL_NAME}（已查找: {_candidate_dirs()}）{last_error or ''}",
+            f"Could not find {_DLL_NAME} (searched: {_candidate_dirs()}) {last_error or ''}",
+        )
+    )
 
 
 _lib = _load_dll()
@@ -65,7 +72,7 @@ class Stretcher:
         self.sample_rate = int(sample_rate)
         self._h = _lib.smstretch_create(self.channels, self.sample_rate)
         if not self._h:
-            raise RuntimeError("smstretch_create 失败")
+            raise RuntimeError(T("smstretch_create 失败", "smstretch_create failed"))
         self._speed = 1.0
         self._semitones = 0.0
 

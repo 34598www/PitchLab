@@ -9,6 +9,7 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QApplication
 
 import theme
+from i18n import T
 from ui import MainWindow
 
 
@@ -84,7 +85,8 @@ def main() -> int:
         idx = sys.argv.index("--export")
         args = sys.argv[idx + 1:]
         if len(args) < 2:
-            print("用法: --export <输入> <输出.wav|.mp3> [speed] [semitones]")
+            print(T("用法: --export <输入> <输出.wav|.mp3> [speed] [semitones]",
+                    "Usage: --export <input> <output.wav|.mp3> [speed] [semitones]"))
             return 2
         from exporter import export_file
 

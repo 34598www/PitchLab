@@ -10,9 +10,9 @@ A desktop time-stretch and pitch-shift player for Windows: change the speed and 
 - Export WAV / MP3 / FLAC
 - Independent implementation; MIT-licensed code; all dependencies are open source
 
-> Note: the current Windows GUI is in Chinese. English UI localization is planned. The CLI, source code, tests, and licensing documents are usable in English.
+> Language: the GUI follows the system language — Chinese locales use Chinese, all other locales use English. For testing, set `PITCHLAB_LANG=zh` or `PITCHLAB_LANG=en` to override.
 
-![PitchLab](docs/screenshot.png)
+![PitchLab](docs/screenshot.en.png)
 
 ## Features
 

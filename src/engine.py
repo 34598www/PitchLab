@@ -18,6 +18,7 @@ except Exception:  # pragma: no cover
 
 from PySide6.QtCore import QObject, Signal
 
+from i18n import T
 from stretch import Stretcher
 
 # ---------------------------------------------------------------------------
@@ -44,7 +45,7 @@ def _ffmpeg_exe() -> str | None:
 def _decode_ffmpeg(path: str, target_sr: int) -> np.ndarray:
     exe = _ffmpeg_exe()
     if not exe:
-        raise RuntimeError("缺少 ffmpeg，无法解码该格式")
+        raise RuntimeError(T("缺少 ffmpeg，无法解码该格式", "ffmpeg is not available; cannot decode this format"))
     cmd = [
         exe, "-v", "error", "-i", path,
         "-f", "f32le", "-ac", "2", "-ar", str(target_sr), "-",

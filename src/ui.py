@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 import theme
 from engine import PlayerEngine, waveform_peaks
 from exporter import ExportCancelled, export_file
+from i18n import T
 
 
 # ---------------------------------------------------------------------------
@@ -529,7 +530,7 @@ class Artwork(QWidget):
             p.fillPath(path, QColor(12, 10, 8, 170))
             p.setPen(QColor(255, 255, 255, 230))
             p.setFont(theme.font(15))
-            p.drawText(r, Qt.AlignCenter, "加载中…")
+            p.drawText(r, Qt.AlignCenter, T("加载中…", "Loading…"))
 
 
 class Waveform(QWidget):
@@ -631,7 +632,7 @@ class _ExportWorker(QThread):
             )
             self.done.emit(res.path, res.duration)
         except ExportCancelled:
-            self.failed.emit("已取消导出")
+            self.failed.emit(T("已取消导出", "Export cancelled"))
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(str(exc))
 
@@ -639,7 +640,7 @@ class _ExportWorker(QThread):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("PitchLab · 变速变调播放器")
+        self.setWindowTitle(T("PitchLab · 变速变调播放器", "PitchLab · Time-Stretch / Pitch-Shift Player"))
         self.resize(420, 700)
         self.setMinimumSize(380, 620)
         self.setAcceptDrops(True)
@@ -694,15 +695,18 @@ class MainWindow(QMainWindow):
         title_box.setSpacing(0)
         app_title = QLabel("PitchLab")
         app_title.setStyleSheet(f"color: {theme.TEXT}; font-size: 16px; font-weight: 600;")
-        sub = QLabel("变速不变调 · 变调不变速 · 音高连结")
+        sub = QLabel(T("变速不变调 · 变调不变速 · 音高连结", "Time-stretch · Pitch shift · Linked pitch"))
         sub.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 10px;")
         title_box.addWidget(app_title)
         title_box.addWidget(sub)
         head.addLayout(title_box)
         head.addStretch(1)
-        self.btn_open = PillButton("打开", "打开音频文件 (Ctrl+O)")
-        self.btn_loop = PillButton("循环", "循环播放", checkable=True)
-        self.btn_export = PillButton("导出", "把当前速度/音高渲染成音频文件")
+        self.btn_open = PillButton(T("打开", "Open"), T("打开音频文件 (Ctrl+O)", "Open an audio file (Ctrl+O)"))
+        self.btn_loop = PillButton(T("循环", "Loop"), T("循环播放", "Loop playback"), checkable=True)
+        self.btn_export = PillButton(
+            T("导出", "Export"),
+            T("把当前速度/音高渲染成音频文件", "Render the current speed/pitch to an audio file"),
+        )
         head.addWidget(self.btn_open)
         head.addWidget(self.btn_loop)
         head.addWidget(self.btn_export)
@@ -718,10 +722,10 @@ class MainWindow(QMainWindow):
         lay.addLayout(art_row)
 
         # track info
-        self.lbl_title = ElidedLabel("把音频文件拖进来")
+        self.lbl_title = ElidedLabel(T("把音频文件拖进来", "Drop an audio file here"))
         self.lbl_title.setAlignment(Qt.AlignCenter)
         self.lbl_title.setStyleSheet(f"color: {theme.TEXT}; font-size: 16px; font-weight: 600;")
-        self.lbl_artist = ElidedLabel("或者点击右上角的「打开」")
+        self.lbl_artist = ElidedLabel(T("或者点击右上角的「打开」", "or click “Open” in the top-right"))
         self.lbl_artist.setAlignment(Qt.AlignCenter)
         self.lbl_artist.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
         lay.addWidget(self.lbl_title)
@@ -748,7 +752,7 @@ class MainWindow(QMainWindow):
         lay.addLayout(times)
 
         # speed card
-        speed_card = Card("速度 · TEMPO")
+        speed_card = Card(T("速度 · TEMPO", "SPEED · TEMPO"))
         speed_row = QHBoxLayout()
         speed_row.setSpacing(8)
         self.lbl_speed = QLabel("1.00×")
@@ -776,16 +780,20 @@ class MainWindow(QMainWindow):
         lay.addWidget(speed_card)
 
         # pitch card
-        pitch_card = Card("音高 · PITCH")
-        self.btn_link = PillButton("连结速度", "速度与音高联动：快放升调、慢放降调（磁带式）", checkable=True)
+        pitch_card = Card(T("音高 · PITCH", "PITCH"))
+        self.btn_link = PillButton(
+            T("连结速度", "Link speed"),
+            T("速度与音高联动：快放升调、慢放降调（磁带式）", "Couple speed and pitch: faster=higher, slower=lower (tape-style varispeed)"),
+            checkable=True,
+        )
         self.btn_link.setFixedHeight(24)
         self.btn_link.setFont(theme.font(10, 500))
         pitch_card.add_header_widget(self.btn_link)
         pitch_row = QHBoxLayout()
         pitch_row.setSpacing(8)
-        self.lbl_pitch = QLabel("+0.0 半音")
+        self.lbl_pitch = QLabel(T("+0.0 半音", "+0.0 semitones"))
         self.lbl_pitch.setStyleSheet(f"color: {theme.ACCENT}; font-size: 22px; font-weight: 600;")
-        self.lbl_pitch_hz = QLabel("原调")
+        self.lbl_pitch_hz = QLabel(T("原调", "Original"))
         self.lbl_pitch_hz.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
         self.lbl_pitch_hz.setAlignment(Qt.AlignBottom)
         pitch_row.addWidget(self.lbl_pitch)
@@ -812,9 +820,9 @@ class MainWindow(QMainWindow):
         # transport
         transport = QHBoxLayout()
         transport.setSpacing(12)
-        self.btn_back = PillButton("◀ 5s", "后退 5 秒 (←)")
+        self.btn_back = PillButton("◀ 5s", T("后退 5 秒 (←)", "Back 5 seconds (←)"))
         self.play_btn = PlayButton()
-        self.btn_fwd = PillButton("5s ▶", "前进 5 秒 (→)")
+        self.btn_fwd = PillButton("5s ▶", T("前进 5 秒 (→)", "Forward 5 seconds (→)"))
         transport.addStretch(1)
         transport.addWidget(self.btn_back)
         transport.addWidget(self.play_btn)
@@ -824,10 +832,10 @@ class MainWindow(QMainWindow):
 
         bottom = QHBoxLayout()
         bottom.setSpacing(8)
-        self.btn_reset2 = PillButton("重置", "重置速度与音高")
+        self.btn_reset2 = PillButton(T("重置", "Reset"), T("重置速度与音高", "Reset speed and pitch"))
         self.btn_reset2.setFixedHeight(30)
         self.btn_reset2.setFont(theme.font(11, 500))
-        self.lbl_volume_icon = QLabel("音量")
+        self.lbl_volume_icon = QLabel(T("音量", "Volume"))
         self.lbl_volume_icon.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
         self.volume_slider = ValueSlider(0.0, 1.0, 0.85, step=0.01)
         self.volume_slider.setFixedHeight(26)
@@ -854,7 +862,7 @@ class MainWindow(QMainWindow):
         self.btn_pitch_plus.clicked.connect(lambda: self._nudge_pitch(+0.1))
 
     def _step_button(self, text: str) -> MetalRoundButton:
-        return MetalRoundButton(text, "微调", size=30)
+        return MetalRoundButton(text, T("微调", "Fine-tune"), size=30)
 
     # ------------------------------------------------------------------
     def _connect_engine(self) -> None:
@@ -870,7 +878,7 @@ class MainWindow(QMainWindow):
         self.lbl_dur.setText(format_time(duration))
 
     def _on_error(self, message: str) -> None:
-        self.lbl_artist.setText(f"出错了：{message[:80]}")
+        self.lbl_artist.setText(T(f"出错了：{message[:80]}", f"Error: {message[:80]}"))
 
     def _on_finished(self) -> None:
         self.play_btn.set_playing(False)
@@ -908,12 +916,12 @@ class MainWindow(QMainWindow):
     def _on_pitch_changed(self, value: float) -> None:
         semis = round(value, 2)
         self.engine.set_pitch(semis)
-        self.lbl_pitch.setText(f"{semis:+.1f} 半音")
+        self.lbl_pitch.setText(T(f"{semis:+.1f} 半音", f"{semis:+.1f} semitones"))
         ratio = 2 ** (semis / 12.0)
         if self.linked:
-            self.lbl_pitch_hz.setText("跟随速度")
+            self.lbl_pitch_hz.setText(T("跟随速度", "Follows speed"))
         elif abs(semis) < 0.05:
-            self.lbl_pitch_hz.setText("原调")
+            self.lbl_pitch_hz.setText(T("原调", "Original"))
         else:
             self.lbl_pitch_hz.setText(f"×{ratio:.3f}")
         if self.linked and not self._syncing:
@@ -924,7 +932,7 @@ class MainWindow(QMainWindow):
         self.linked = bool(on)
         if self.linked:
             self._sync_pitch_from_speed()
-            self.lbl_pitch_hz.setText("跟随速度")
+            self.lbl_pitch_hz.setText(T("跟随速度", "Follows speed"))
         else:
             self._on_pitch_changed(self.pitch_slider.value())
 
@@ -965,7 +973,7 @@ class MainWindow(QMainWindow):
     # -- export ------------------------------------------------------
     def export_current(self) -> None:
         if not self.engine.has_audio() or not self._src_path:
-            QMessageBox.information(self, "导出", "先打开一个音频文件吧")
+            QMessageBox.information(self, T("导出", "Export"), T("先打开一个音频文件吧", "Open an audio file first"))
             return
 
         stem = os.path.splitext(os.path.basename(self._src_path))[0]
@@ -978,8 +986,13 @@ class MainWindow(QMainWindow):
         suggested = os.path.join(folder, f"{stem}_{tag}.wav")
 
         path, selected = QFileDialog.getSaveFileName(
-            self, "导出音频", suggested,
-            "WAV 音频 (*.wav);;MP3 音频 (*.mp3);;FLAC 音频 (*.flac)"
+            self,
+            T("导出音频", "Export audio"),
+            suggested,
+            T(
+                "WAV 音频 (*.wav);;MP3 音频 (*.mp3);;FLAC 音频 (*.flac)",
+                "WAV audio (*.wav);;MP3 audio (*.mp3);;FLAC audio (*.flac)",
+            ),
         )
         if not path:
             return
@@ -994,8 +1007,8 @@ class MainWindow(QMainWindow):
             except OSError:
                 pass
 
-        dlg = QProgressDialog("正在导出…", "取消", 0, 100, self)
-        dlg.setWindowTitle("导出")
+        dlg = QProgressDialog(T("正在导出…", "Exporting…"), T("取消", "Cancel"), 0, 100, self)
+        dlg.setWindowTitle(T("导出", "Export"))
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(0)
         dlg.setAutoClose(False)
@@ -1029,12 +1042,17 @@ class MainWindow(QMainWindow):
         dlg.close()
         self.btn_export.setEnabled(True)
         box = QMessageBox(self)
-        box.setWindowTitle("导出完成")
+        box.setWindowTitle(T("导出完成", "Export complete"))
         box.setIcon(QMessageBox.Information)
-        box.setText("导出完成")
-        box.setInformativeText(f"{os.path.basename(path)}\n时长 {format_time(duration)}")
-        open_btn = box.addButton("打开文件夹", QMessageBox.ActionRole)
-        box.addButton("关闭", QMessageBox.AcceptRole)
+        box.setText(T("导出完成", "Export complete"))
+        box.setInformativeText(
+            T(
+                f"{os.path.basename(path)}\n时长 {format_time(duration)}",
+                f"{os.path.basename(path)}\nDuration {format_time(duration)}",
+            )
+        )
+        open_btn = box.addButton(T("打开文件夹", "Open folder"), QMessageBox.ActionRole)
+        box.addButton(T("关闭", "Close"), QMessageBox.AcceptRole)
         box.exec()
         if box.clickedButton() is open_btn:
             try:
@@ -1045,14 +1063,19 @@ class MainWindow(QMainWindow):
     def _on_export_failed(self, dlg, message: str) -> None:
         dlg.close()
         self.btn_export.setEnabled(True)
-        QMessageBox.warning(self, "导出失败", message[:300])
+        QMessageBox.warning(self, T("导出失败", "Export failed"), message[:300])
 
     # ------------------------------------------------------------------
     def open_file(self, path: str | None = None) -> None:
         if not path:
             path, _ = QFileDialog.getOpenFileName(
-                self, "打开音频文件", "",
-                "音频文件 (*.mp3 *.wav *.flac *.ogg *.m4a *.aac *.opus *.wma *.amr);;所有文件 (*.*)"
+                self,
+                T("打开音频文件", "Open audio file"),
+                "",
+                T(
+                    "音频文件 (*.mp3 *.wav *.flac *.ogg *.m4a *.aac *.opus *.wma *.amr);;所有文件 (*.*)",
+                    "Audio files (*.mp3 *.wav *.flac *.ogg *.m4a *.aac *.opus *.wma *.amr);;All files (*.*)",
+                ),
             )
         if not path:
             return
@@ -1062,7 +1085,7 @@ class MainWindow(QMainWindow):
         self._src_path = path
         self.artwork.set_loading(True)
         self.lbl_title.setText(os.path.basename(path))
-        self.lbl_artist.setText("正在解码…")
+        self.lbl_artist.setText(T("正在解码…", "Decoding…"))
         self.lbl_dur.setText("0:00")
         self.lbl_pos.setText("0:00")
         self.wave.set_peaks(None)
@@ -1092,7 +1115,7 @@ class MainWindow(QMainWindow):
         self.artwork.set_loading(False)
         name = os.path.splitext(os.path.basename(path))[0]
         title = name
-        artist = "未知艺术家"
+        artist = T("未知艺术家", "Unknown artist")
         if " - " in name:
             artist, title = name.split(" - ", 1)
         self.lbl_title.setText(title)
@@ -1104,7 +1127,7 @@ class MainWindow(QMainWindow):
 
     def _on_load_failed(self, message: str) -> None:
         self.artwork.set_loading(False)
-        self.lbl_artist.setText(f"加载失败：{message[:60]}")
+        self.lbl_artist.setText(T(f"加载失败：{message[:60]}", f"Failed to load: {message[:60]}"))
 
     # ------------------------------------------------------------------
     def dragEnterEvent(self, event):
