@@ -658,6 +658,25 @@ class _ExportWorker(QThread):
             self.failed.emit(str(exc))
 
 
+class _TrackLoader(QThread):
+    """Decode one track off the UI thread and then read its metadata."""
+
+    done = Signal(object, int)
+    failed = Signal(str, int)
+
+    def __init__(self, eng, p, epoch: int):
+        super().__init__()
+        self.eng, self.p = eng, p
+        self.epoch = epoch
+
+    def run(self):
+        try:
+            self.eng.load(self.p)
+            self.done.emit({"path": self.p, "meta": read_track_meta(self.p)}, self.epoch)
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(str(exc), self.epoch)
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -668,6 +687,9 @@ class MainWindow(QMainWindow):
 
         self.engine = PlayerEngine(self)
         self._load_thread: QThread | None = None
+        self._load_epoch = 0
+        self._pending_load: str | None = None
+        self._closing = False
         self._dragging_progress = False
         self.linked = False
         self._syncing = False
@@ -1110,6 +1132,8 @@ class MainWindow(QMainWindow):
         self._load_path(path)
 
     def _load_path(self, path: str) -> None:
+        self._load_epoch += 1
+        self._pending_load = path
         self._src_path = path
         self.artwork.set_loading(True)
         self.lbl_title.setText(os.path.basename(path))
@@ -1119,27 +1143,33 @@ class MainWindow(QMainWindow):
         self.wave.set_peaks(None)
         self.progress.setValue(0.0, emit=False)
 
-        class Loader(QThread):
-            done = Signal(object)
-            failed = Signal(str)
+        # Only one decode runs at a time. A newer request is kept as pending
+        # and started when the active thread finishes; stale results are
+        # ignored by _load_epoch. This keeps the QThread alive and prevents an
+        # older load from replacing the newest track.
+        self._start_pending_load()
 
-            def __init__(self, eng, p):
-                super().__init__()
-                self.eng, self.p = eng, p
+    def _start_pending_load(self) -> None:
+        if self._closing or self._load_thread is not None or self._pending_load is None:
+            return
+        path = self._pending_load
+        self._pending_load = None
+        epoch = self._load_epoch
+        loader = _TrackLoader(self.engine, path, epoch)
+        loader.done.connect(self._on_loaded)
+        loader.failed.connect(self._on_load_failed)
+        loader.finished.connect(self._on_load_thread_finished)
+        self._load_thread = loader
+        loader.start()
 
-            def run(self):
-                try:
-                    self.eng.load(self.p)
-                    self.done.emit({"path": self.p, "meta": read_track_meta(self.p)})
-                except Exception as exc:  # noqa: BLE001
-                    self.failed.emit(str(exc))
+    def _on_load_thread_finished(self) -> None:
+        self._load_thread = None
+        if not self._closing:
+            self._start_pending_load()
 
-        self._load_thread = Loader(self.engine, path)
-        self._load_thread.done.connect(self._on_loaded)
-        self._load_thread.failed.connect(self._on_load_failed)
-        self._load_thread.start()
-
-    def _on_loaded(self, result) -> None:
+    def _on_loaded(self, result, epoch: int) -> None:
+        if epoch != self._load_epoch or self._closing:
+            return
         self.artwork.set_loading(False)
         if isinstance(result, dict):
             path = str(result.get("path") or "")
@@ -1161,7 +1191,9 @@ class MainWindow(QMainWindow):
         self._on_duration(self.engine.duration)
         self.engine.play()
 
-    def _on_load_failed(self, message: str) -> None:
+    def _on_load_failed(self, message: str, epoch: int) -> None:
+        if epoch != self._load_epoch or self._closing:
+            return
         self.artwork.set_loading(False)
         self.lbl_artist.setText(T(f"加载失败：{message[:60]}", f"Failed to load: {message[:60]}"))
 
@@ -1190,5 +1222,12 @@ class MainWindow(QMainWindow):
             super().keyPressEvent(event)
 
     def closeEvent(self, event):
+        self._closing = True
+        self._load_epoch += 1
+        self._pending_load = None
+        loader = self._load_thread
+        if loader is not None and loader.isRunning():
+            loader.wait()
+        self._load_thread = None
         self.engine.close()
         super().closeEvent(event)

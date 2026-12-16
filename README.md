@@ -71,6 +71,7 @@ python src\tests\test_engine.py     # 播放/seek/变速/暂停/循环/结束
 python src\tests\test_export.py     # WAV/MP3 导出与取消
 python src\tests\test_export_timing.py  # 延迟补偿、尾部补齐与防削波
 python src\tests\test_metadata.py   # ID3/专辑封面元数据与回退
+python src\tests\test_ui_load.py    # 快速连续打开文件的加载竞态（离屏）
 python src\tests\test_ui_export.py  # 界面导出路径（离屏）
 ```
 

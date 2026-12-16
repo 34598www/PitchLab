@@ -88,6 +88,7 @@ eng.seek(dur - 0.6)
 time.sleep(2.0)
 check("eof stops", not eng.playing, f"pos={eng.position():.2f}")
 check("eof ring drained", eng._count == 0, f"buffered={eng._count}")
+check("eof state reset", not eng._draining, f"draining={eng._draining}")
 
 eng.close()
 print("ENGINE TEST", "OK" if not failed else f"FAILED {failed}")

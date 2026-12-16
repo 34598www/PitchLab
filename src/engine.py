@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import logging
+import shutil
 import subprocess
 import sys
 import threading
@@ -33,10 +34,13 @@ def _ffmpeg_exe() -> str | None:
     candidates = []
     if getattr(sys, "frozen", False):
         candidates.append(os.path.join(os.path.dirname(sys.executable), "ffmpeg.exe"))
-    candidates += ["ffmpeg", "ffmpeg.exe"]
     for cand in candidates:
-        if cand in ("ffmpeg", "ffmpeg.exe") or os.path.exists(cand):
+        if os.path.exists(cand):
             return cand
+    for name in ("ffmpeg", "ffmpeg.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
     try:
         import imageio_ffmpeg  # optional, dev-only
 
@@ -303,6 +307,7 @@ class PlayerEngine(QObject):
                             if epoch != self._seek_epoch or not self._draining:
                                 continue
                             self._playing = False
+                            self._draining = False
                         self.stateChanged.emit(False)
                         self.finished.emit()
                     else:
@@ -365,6 +370,9 @@ class PlayerEngine(QObject):
                             continue
                         if self._stretcher:
                             in_lat, out_lat = self._stretcher.latency()
+                            # Flush distance in output frames is in_lat/speed +
+                            # out_lat; feed the equivalent amount of input-domain
+                            # silence: in_lat + out_lat * speed.
                             self._flush_left = max(
                                 0,
                                 int(round(in_lat + out_lat * self._speed)) + self.BLOCK,

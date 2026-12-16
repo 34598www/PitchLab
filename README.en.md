@@ -70,6 +70,7 @@ python src\tests\test_engine.py     # playback / seek / speed / pause / loop / e
 python src\tests\test_export.py     # WAV/MP3 export and cancellation
 python src\tests\test_export_timing.py  # latency compensation, tail flush, peak safety
 python src\tests\test_metadata.py   # ID3/cover-art metadata and fallback
+python src\tests\test_ui_load.py    # rapid-load race (offscreen)
 python src\tests\test_ui_export.py  # UI export path (offscreen)
 ```
 

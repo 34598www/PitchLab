@@ -1,7 +1,9 @@
 """Offline export test with synthetic audio: WAV / MP3 / cancel."""
 import os
 import shutil
+import subprocess
 import sys
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -80,6 +82,43 @@ except ValueError:
     check("same source rejected", True)
 with open(same_path, "rb") as fh:
     check("same source preserved", fh.read() == same_before)
+
+# libsndfile can't probe ffmpeg-only containers. A failed probe must fall back
+# to decode_file() instead of aborting export.
+probe_path = os.path.join(out_dir, "export_probe_fallback.wav")
+if os.path.exists(probe_path):
+    os.remove(probe_path)
+with patch("exporter.sf.info", side_effect=RuntimeError("probe unsupported")):
+    probe_res = export_file(DEMO, probe_path, 1.0, 0.0)
+probe_info = sf.info(probe_path)
+check("probe fallback export", os.path.exists(probe_path) and probe_info.frames > 0,
+      f"{probe_res.duration:.1f}s")
+
+# Real ffmpeg-only input (optional when ffmpeg is not installed).
+from engine import _ffmpeg_exe  # noqa: E402
+
+ffmpeg = _ffmpeg_exe()
+if not ffmpeg:
+    print("  [SKIP] real ffmpeg input export (ffmpeg not found)")
+else:
+    m4a_path = os.path.join(out_dir, "export_test_input.m4a")
+    m4a_out = os.path.join(out_dir, "export_test_input.wav")
+    for p in (m4a_path, m4a_out):
+        if os.path.exists(p):
+            os.remove(p)
+    encode = subprocess.run(
+        [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", DEMO,
+         "-c:a", "aac", "-b:a", "128k", m4a_path],
+        capture_output=True,
+    )
+    if encode.returncode != 0:
+        print("  [SKIP] real ffmpeg input export (AAC encoder unavailable)")
+    else:
+        res = export_file(m4a_path, m4a_out, 1.0, 0.0)
+        out_info = sf.info(m4a_out)
+        src_info = sf.info(DEMO)
+        check("ffmpeg input export", abs(out_info.duration - src_info.duration) < 0.3,
+              f"{out_info.duration:.1f}s vs {src_info.duration:.1f}s")
 
 print("EXPORT TEST", "OK" if not failed else f"FAILED {failed}")
 sys.exit(1 if failed else 0)

@@ -85,14 +85,23 @@ def main() -> int:
         idx = sys.argv.index("--export")
         args = sys.argv[idx + 1:]
         if len(args) < 2:
-            print(T("用法: --export <输入> <输出.wav|.mp3> [speed] [semitones]",
-                    "Usage: --export <input> <output.wav|.mp3> [speed] [semitones]"))
+            print(T(
+                "用法: --export <输入> <输出.wav|.mp3|.flac> [speed] [semitones]",
+                "Usage: --export <input> <output.wav|.mp3|.flac> [speed] [semitones]",
+            ))
             return 2
         from exporter import export_file
 
         src, out = args[0], args[1]
-        speed = float(args[2]) if len(args) > 2 else 1.0
-        pitch = float(args[3]) if len(args) > 3 else 0.0
+        try:
+            speed = float(args[2]) if len(args) > 2 else 1.0
+            pitch = float(args[3]) if len(args) > 3 else 0.0
+        except ValueError:
+            print(T(
+                "参数错误: speed 和 semitones 必须是数字",
+                "Invalid arguments: speed and semitones must be numbers",
+            ))
+            return 2
         last = -1
 
         def on_progress(f: float) -> None:
@@ -102,7 +111,12 @@ def main() -> int:
                 last = pct
                 print(f"  {pct}%", flush=True)
 
-        res = export_file(src, out, speed, pitch, progress_cb=on_progress)
+        try:
+            res = export_file(src, out, speed, pitch, progress_cb=on_progress)
+        except Exception as exc:  # noqa: BLE001 - CLI should print one line, not a traceback
+            message = " ".join(str(exc).split())
+            print(T(f"导出失败: {message}", f"Export failed: {message}"))
+            return 1
         print(f"EXPORT OK -> {res.path}  {res.duration:.1f}s")
         return 0
 

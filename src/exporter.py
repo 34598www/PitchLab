@@ -109,8 +109,12 @@ def export_file(
             )
         )
 
-    info = sf.info(src_path)
-    sr = int(info.samplerate)
+    try:
+        sr = int(sf.info(src_path).samplerate)
+    except Exception:
+        # libsndfile cannot probe some ffmpeg-only containers (m4a/aac/opus/wma).
+        # decode_file() has the ffmpeg fallback; use a safe export rate until then.
+        sr = 48000
     data, sr = decode_file(src_path, sr)
     total = len(data)
 
@@ -123,6 +127,9 @@ def export_file(
     effective_speed = st.speed
     st.prime()
     input_latency, output_latency = st.latency()
+    # The trim distance is in output frames: input-domain latency divided by
+    # the speed factor, plus output-domain latency. (The engine's tail flush
+    # uses the inverse conversion, input-domain frames of silence.)
     delay_frames = int(round(input_latency / effective_speed + output_latency))
     target_frames = int(total / effective_speed)
 
