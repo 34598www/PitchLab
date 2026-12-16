@@ -9,20 +9,12 @@ SURFACE = "#172025"
 SURFACE_2 = "#1F2A30"
 SURFACE_3 = "#2A3840"
 ACCENT = "#57E0C8"
-ACCENT_DIM = "#3BAF9B"
-ACCENT_SOFT = "#143A36"
 TEXT = "#EAF6F4"
 TEXT_DIM = "#A9C2BE"
 TEXT_MUTED = "#6F8B87"
 LINE = "#24343A"
 
-C_BG = QColor(BG)
-C_SURFACE = QColor(SURFACE)
-C_SURFACE_2 = QColor(SURFACE_2)
 C_ACCENT = QColor(ACCENT)
-C_TEXT = QColor(TEXT)
-C_TEXT_DIM = QColor(TEXT_DIM)
-C_TEXT_MUTED = QColor(TEXT_MUTED)
 
 
 def font(size: int, weight: int = 400, family: str = "") -> QFont:

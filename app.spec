@@ -26,6 +26,7 @@ hiddenimports = [
     "theme",
     "ui",
     "metadata",
+    "version",
     "tinytag",
 ]
 
@@ -56,6 +57,7 @@ exe = EXE(
     console=False,
     disable_windowed_traceback=False,
     icon="build/app.ico",
+    version="file_version_info.txt",
 )
 
 coll = COLLECT(

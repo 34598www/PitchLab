@@ -37,10 +37,11 @@ from PySide6.QtWidgets import (
 )
 
 import theme
-from engine import PlayerEngine, waveform_peaks
+from engine import PlayerEngine
 from exporter import ExportCancelled, export_file
 from i18n import T
 from metadata import TrackMeta, read_track_meta
+from version import APP_NAME, __version__
 
 
 # ---------------------------------------------------------------------------
@@ -375,6 +376,17 @@ class PlayButton(QAbstractButton):
             p.fillPath(path, QColor("#08201d"))
 
 
+class ClickableLabel(QLabel):
+    """Plain label that emits clicked() on left press."""
+
+    clicked = Signal()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.clicked.emit()
+        super().mousePressEvent(event)
+
+
 class ElidedLabel(QLabel):
     """QLabel that elides text instead of forcing the window wider."""
 
@@ -680,7 +692,12 @@ class _TrackLoader(QThread):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(T("PitchLab · 变速变调播放器", "PitchLab · Time-Stretch / Pitch-Shift Player"))
+        self.setWindowTitle(
+            T(
+                f"{APP_NAME} {__version__} · 变速变调播放器",
+                f"{APP_NAME} {__version__} · Time-Stretch / Pitch-Shift Player",
+            )
+        )
         self.resize(420, 700)
         self.setMinimumSize(380, 620)
         self.setAcceptDrops(True)
@@ -736,11 +753,24 @@ class MainWindow(QMainWindow):
         head.setSpacing(6)
         title_box = QVBoxLayout()
         title_box.setSpacing(0)
-        app_title = QLabel("PitchLab")
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        about_tip = T("点击查看关于", "Click for About")
+        app_title = ClickableLabel(APP_NAME)
         app_title.setStyleSheet(f"color: {theme.TEXT}; font-size: 16px; font-weight: 600;")
+        app_title.setToolTip(about_tip)
+        app_title.setCursor(Qt.PointingHandCursor)
+        app_title.clicked.connect(self._show_about)
+        ver = ClickableLabel(f"v{__version__}")
+        ver.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
+        ver.setToolTip(about_tip)
+        ver.setCursor(Qt.PointingHandCursor)
+        ver.clicked.connect(self._show_about)
+        title_row.addWidget(app_title)
+        title_row.addWidget(ver)
         sub = QLabel(T("变速不变调 · 变调不变速 · 音高连结", "Time-stretch · Pitch shift · Linked pitch"))
         sub.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 10px;")
-        title_box.addWidget(app_title)
+        title_box.addLayout(title_row)
         title_box.addWidget(sub)
         head.addLayout(title_box)
         head.addStretch(1)
@@ -906,6 +936,20 @@ class MainWindow(QMainWindow):
 
     def _step_button(self, text: str) -> MetalRoundButton:
         return MetalRoundButton(text, T("微调", "Fine-tune"), size=30)
+
+    def _show_about(self) -> None:
+        QMessageBox.about(
+            self,
+            T(f"关于 {APP_NAME}", f"About {APP_NAME}"),
+            T(
+                f"{APP_NAME} {__version__}\n"
+                "桌面端变速变调播放器。\n"
+                "MIT 许可 · 独立实现。",
+                f"{APP_NAME} {__version__}\n"
+                "Desktop time-stretch / pitch-shift player.\n"
+                "MIT-licensed · independent implementation.",
+            ),
+        )
 
     # ------------------------------------------------------------------
     def _connect_engine(self) -> None:
