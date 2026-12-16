@@ -1,5 +1,7 @@
 # PitchLab
 
+**版本 1.0.55**
+
 [English](README.en.md)
 
 > 界面语言自动跟随系统：中文系统显示中文，其他系统显示英文。测试时可用环境变量 `PITCHLAB_LANG=zh|en` 强制覆盖。
@@ -39,6 +41,7 @@ onedir 结构（不是单文件），这样 LGPL 库（Qt、libsndfile 等）以
 ## 命令行
 
 ```powershell
+PitchLab.exe --version                              # 打印版本号
 PitchLab.exe --export "in.mp3" "out.mp3" 1.25 -5    # 导出（速度、半音）
 PitchLab.exe --selftest "in.wav"                    # 无窗口自检
 PitchLab.exe --dump-ui "in.wav" ui.png              # 离屏截图

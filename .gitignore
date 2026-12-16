@@ -23,3 +23,9 @@ src/tests/out/
 .idea/
 Thumbs.db
 .DS_Store
+
+# agent / scratch workspaces (do not commit)
+.cursor/
+.grok/
+grok*/
+agent-scratch/

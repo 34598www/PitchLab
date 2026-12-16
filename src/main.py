@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication
 import theme
 from i18n import T
 from ui import MainWindow
+from version import APP_NAME, __version__
 
 
 def make_icon() -> QIcon:
@@ -76,6 +77,10 @@ def run_selftest(path: str) -> int:
 
 
 def main() -> int:
+    if "--version" in sys.argv or "-V" in sys.argv:
+        print(f"{APP_NAME} {__version__}")
+        return 0
+
     if "--selftest" in sys.argv:
         idx = sys.argv.index("--selftest")
         target = sys.argv[idx + 1] if len(sys.argv) > idx + 1 else ""
@@ -127,7 +132,8 @@ def main() -> int:
         from PySide6.QtCore import QTimer
 
         app = QApplication(sys.argv[:1])
-        app.setApplicationName("PitchLab")
+        app.setApplicationName(APP_NAME)
+        app.setApplicationVersion(__version__)
         app.setStyle("Fusion")
         app.setStyleSheet(theme.APP_QSS)
         win = MainWindow()
@@ -147,8 +153,9 @@ def main() -> int:
         return app.exec()
 
     app = QApplication(sys.argv)
-    app.setApplicationName("PitchLab")
-    app.setOrganizationName("local")
+    app.setApplicationName(APP_NAME)
+    app.setApplicationVersion(__version__)
+    app.setOrganizationName(APP_NAME)
     app.setStyle("Fusion")
     app.setWindowIcon(make_icon())
     app.setStyleSheet(theme.APP_QSS)

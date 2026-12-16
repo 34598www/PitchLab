@@ -1,5 +1,7 @@
 # PitchLab
 
+**Version 1.0.55**
+
 ![PitchLab icon](docs/icon.png)
 
 A desktop time-stretch and pitch-shift player for Windows: change the speed and pitch of an audio file in real time, with playback controls, linked pitch, and file export.
@@ -38,6 +40,7 @@ The build uses an onedir layout (not a single-file executable), so LGPL librarie
 ## Command line
 
 ```powershell
+PitchLab.exe --version                              # print version
 PitchLab.exe --export "in.mp3" "out.mp3" 1.25 -5    # export (speed, semitones)
 PitchLab.exe --selftest "in.wav"                    # windowless self-test
 PitchLab.exe --dump-ui "in.wav" ui.png              # offscreen UI screenshot
