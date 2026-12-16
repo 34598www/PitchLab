@@ -74,5 +74,22 @@ for name, speed, semi in CASES:
     failed += 0 if ok else 1
     print(f"{name:14s} {expected:9.1f} {measured:9.1f} {err:+8.2f}  {'OK' if ok else 'FAIL'}")
 
+# Speed bounds must agree with the native clamp before process() sizes its
+# output buffer. Also keep the DSP layer importable without the GUI toolkit.
+st = Stretcher(2, SR)
+st.set_speed(1e6)
+hi_ok = abs(st.speed - 20.0) < 1e-6
+st.set_speed(-1.0)
+lo_ok = abs(st.speed - 0.05) < 1e-6
+st.close()
+if not (hi_ok and lo_ok):
+    failed += 1
+print(f"speed clamp   upper={hi_ok} lower={lo_ok}")
+if "PySide6" in sys.modules:
+    print("[FAIL] importing the DSP layer pulled in PySide6")
+    failed += 1
+else:
+    print("[OK] DSP layer does not import PySide6")
+
 print("DSP TEST", "OK" if failed == 0 else f"FAILED ({failed})")
 sys.exit(1 if failed else 0)

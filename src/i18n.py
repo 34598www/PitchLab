@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QLocale
-
 
 def language() -> str:
     override = os.environ.get("PITCHLAB_LANG", "").strip().lower()
@@ -18,6 +16,8 @@ def language() -> str:
     if override.startswith("en"):
         return "en"
     try:
+        from PySide6.QtCore import QLocale
+
         name = QLocale.system().name().lower()
     except Exception:  # noqa: BLE001
         name = ""

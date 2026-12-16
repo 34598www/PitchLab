@@ -11,6 +11,8 @@ import numpy as np
 from i18n import T
 
 _DLL_NAME = "smstretch.dll"
+_MIN_SPEED = 0.05
+_MAX_SPEED = 20.0
 
 
 def _candidate_dirs() -> list[str]:
@@ -65,7 +67,12 @@ _lib.smstretch_process.restype = ctypes.c_int
 
 
 class Stretcher:
-    """Streaming time-stretch + pitch-shift for de-interleaved float32 audio."""
+    """Streaming time-stretch + pitch-shift for de-interleaved float32 audio.
+
+    The native handle is not internally synchronized. Call the setters and
+    process() from the same thread; PlayerEngine queues UI parameter changes
+    and applies them on its render thread.
+    """
 
     def __init__(self, channels: int, sample_rate: int):
         self.channels = int(channels)
@@ -90,7 +97,7 @@ class Stretcher:
 
     # -- parameters --------------------------------------------------
     def set_speed(self, speed: float) -> None:
-        self._speed = max(0.05, float(speed))
+        self._speed = max(_MIN_SPEED, min(float(speed), _MAX_SPEED))
         _lib.smstretch_set_speed(self._h, self._speed)
 
     def set_transpose(self, semitones: float) -> None:

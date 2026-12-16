@@ -29,10 +29,12 @@ SMSTRETCH_API void smstretch_destroy(SmStretch h);
 // Clear internal buffers (call on seek).
 SMSTRETCH_API void smstretch_reset(SmStretch h);
 
-// Pitch transpose in semitones.
+// Pitch transpose in semitones. The handle is not internally synchronized;
+// call this from the same thread that calls smstretch_process().
 SMSTRETCH_API void smstretch_set_transpose(SmStretch h, float semitones);
 
-// Playback speed factor (0.1 .. 10.0). Callable from any thread.
+// Playback speed factor (0.05 .. 20.0). Same-thread requirement as
+// smstretch_set_transpose.
 SMSTRETCH_API void smstretch_set_speed(SmStretch h, float speed);
 
 // Latency in frames, as reported by the library.
