@@ -1,6 +1,6 @@
 # PitchLab
 
-**版本 1.0.55**
+**版本 1.0.6-beta.1**
 
 [English](README.en.md)
 
