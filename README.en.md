@@ -1,6 +1,6 @@
 # PitchLab
 
-**Version 1.0.55**
+**Version 1.0.6-beta.1**
 
 ![PitchLab icon](docs/icon.png)
 
