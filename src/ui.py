@@ -5,10 +5,20 @@ import math
 import os
 import random
 import subprocess
+import sys
 
 import numpy as np
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import (
+    QFileSystemWatcher,
+    QPointF,
+    QRectF,
+    QSize,
+    Qt,
+    QThread,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -26,6 +36,8 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QProgressDialog,
@@ -45,8 +57,91 @@ from version import APP_NAME, __version__
 
 
 # ---------------------------------------------------------------------------
-# helpers
+# helpers & playlist directory discovery
 # ---------------------------------------------------------------------------
+
+AUDIO_EXTENSIONS = (
+    ".mp3",
+    ".wav",
+    ".flac",
+    ".ogg",
+    ".m4a",
+    ".aac",
+    ".opus",
+    ".wma",
+    ".amr",
+)
+
+_INTERNAL_DIRS = {
+    "build",
+    "dist",
+    "src",
+    "native",
+    "tools",
+    "docs",
+    ".git",
+    "_internal",
+    "third_party_licenses",
+    "__pycache__",
+    ".venv",
+    "venv",
+}
+
+
+def is_audio_file(path: str) -> bool:
+    return bool(path) and os.path.isfile(path) and os.path.splitext(path)[1].lower() in AUDIO_EXTENSIONS
+
+
+def app_root_dir() -> str:
+    """Return the PitchLab root folder where users place audio files."""
+    override = os.environ.get("PITCHLAB_PLAYLIST_DIR", "").strip()
+    if override and os.path.isdir(override):
+        return os.path.abspath(override)
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def scan_playlist_dirs(base_dir: str | None = None) -> tuple[list[str], list[str]]:
+    """Scan PitchLab's directory (and non-internal subfolders) for audio files."""
+    root = os.path.abspath(base_dir or app_root_dir())
+    watched_dirs: list[str] = []
+    files: list[str] = []
+    seen: set[str] = set()
+
+    if not os.path.isdir(root):
+        return watched_dirs, files
+
+    candidates = [root]
+    try:
+        root_entries = sorted(os.listdir(root), key=lambda s: s.lower())
+    except OSError:
+        root_entries = []
+
+    for name in root_entries:
+        if name.startswith((".", "_")) or name.lower() in _INTERNAL_DIRS:
+            continue
+        sub_path = os.path.join(root, name)
+        if os.path.isdir(sub_path):
+            candidates.append(sub_path)
+
+    for folder in candidates:
+        if not os.path.isdir(folder):
+            continue
+        watched_dirs.append(folder)
+        try:
+            entries = sorted(os.listdir(folder), key=lambda s: s.lower())
+        except OSError:
+            continue
+        for name in entries:
+            full = os.path.join(folder, name)
+            if is_audio_file(full):
+                norm = os.path.normcase(os.path.realpath(full))
+                if norm not in seen:
+                    seen.add(norm)
+                    files.append(os.path.abspath(full))
+    return watched_dirs, files
+
 
 def format_time(seconds: float) -> str:
     seconds = max(0.0, float(seconds))
@@ -690,7 +785,7 @@ class _TrackLoader(QThread):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, playlist_dir: str | None = None):
         super().__init__()
         self.setWindowTitle(
             T(
@@ -698,8 +793,8 @@ class MainWindow(QMainWindow):
                 f"{APP_NAME} {__version__} · Time-Stretch / Pitch-Shift Player",
             )
         )
-        self.resize(420, 700)
-        self.setMinimumSize(380, 620)
+        self.resize(440, 840)
+        self.setMinimumSize(380, 640)
         self.setAcceptDrops(True)
 
         self.engine = PlayerEngine(self)
@@ -713,8 +808,19 @@ class MainWindow(QMainWindow):
         self._src_path: str | None = None
         self._export_worker = None
 
+        self._playlist_dir: str = os.path.abspath(playlist_dir or app_root_dir())
+        self._playlist_paths: list[str] = []
+        self._manual_tracks: list[str] = []
+        self._fs_watcher = QFileSystemWatcher(self)
+        self._watch_timer = QTimer(self)
+        self._watch_timer.setSingleShot(True)
+        self._watch_timer.setInterval(150)
+        self._watch_timer.timeout.connect(self.refresh_playlist)
+        self._fs_watcher.directoryChanged.connect(lambda _p: self._watch_timer.start())
+
         self._build_ui()
         self._connect_engine()
+        self.refresh_playlist()
 
         self._timer = QTimer(self)
         self._timer.setInterval(50)
@@ -888,18 +994,97 @@ class MainWindow(QMainWindow):
         pitch_card.body().addLayout(scale2)
         lay.addWidget(pitch_card)
 
+        # playlist card
+        self.playlist_card = Card(T("播放列表 · PLAYLIST", "PLAYLIST"))
+        self.btn_playlist_add = PillButton(
+            T("+ 添加", "+ Add"),
+            T("添加音频文件到播放列表", "Add audio files to playlist"),
+        )
+        self.btn_playlist_add.setFixedHeight(24)
+        self.btn_playlist_add.setFont(theme.font(10, 500))
+        self.btn_playlist_folder = PillButton(
+            T("目录", "Folder"),
+            T(
+                "打开 PitchLab 目录（放入音频文件即可自动显示在播放列表中）",
+                "Open PitchLab folder (audio files placed inside appear automatically)",
+            ),
+        )
+        self.btn_playlist_folder.setFixedHeight(24)
+        self.btn_playlist_folder.setFont(theme.font(10, 500))
+        self.btn_playlist_refresh = PillButton(
+            T("刷新", "Refresh"),
+            T("重新扫描 PitchLab 目录下的音频文件", "Rescan audio files in PitchLab folder"),
+        )
+        self.btn_playlist_refresh.setFixedHeight(24)
+        self.btn_playlist_refresh.setFont(theme.font(10, 500))
+        self.playlist_card.add_header_widget(self.btn_playlist_add)
+        self.playlist_card.add_header_widget(self.btn_playlist_folder)
+        self.playlist_card.add_header_widget(self.btn_playlist_refresh)
+
+        self.lbl_playlist_empty = QLabel(
+            T(
+                "把音频放入 PitchLab 目录或拖入窗口，即可自动显示在这里",
+                "Place audio files in the PitchLab folder or drop them here",
+            )
+        )
+        self.lbl_playlist_empty.setAlignment(Qt.AlignCenter)
+        self.lbl_playlist_empty.setWordWrap(True)
+        self.lbl_playlist_empty.setStyleSheet(
+            f"color: {theme.TEXT_MUTED}; font-size: 11px; padding: 12px 6px;"
+        )
+        self.playlist_card.body().addWidget(self.lbl_playlist_empty)
+
+        self.playlist_widget = QListWidget()
+        self.playlist_widget.setObjectName("PlaylistWidget")
+        self.playlist_widget.setMinimumHeight(110)
+        self.playlist_widget.setMaximumHeight(180)
+        self.playlist_widget.setFrameShape(QFrame.NoFrame)
+        self.playlist_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.playlist_widget.setCursor(Qt.PointingHandCursor)
+        self.playlist_widget.setStyleSheet(f"""
+            QListWidget#PlaylistWidget {{
+                background: {theme.SURFACE_2};
+                border: 1px solid {theme.LINE};
+                border-radius: 10px;
+                padding: 4px;
+                outline: none;
+            }}
+            QListWidget#PlaylistWidget::item {{
+                color: {theme.TEXT};
+                padding: 6px 8px;
+                border-radius: 6px;
+                margin: 1px 0px;
+            }}
+            QListWidget#PlaylistWidget::item:hover {{
+                background: {theme.SURFACE_3};
+            }}
+            QListWidget#PlaylistWidget::item:selected {{
+                background: {theme.SURFACE_3};
+                color: {theme.ACCENT};
+            }}
+            QScrollBar:vertical {{ background: transparent; width: 6px; margin: 2px; }}
+            QScrollBar::handle:vertical {{ background: {theme.SURFACE_3}; border-radius: 3px; min-height: 24px; }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+        """)
+        self.playlist_card.body().addWidget(self.playlist_widget)
+        lay.addWidget(self.playlist_card)
+
         lay.addStretch(1)
 
         # transport
         transport = QHBoxLayout()
-        transport.setSpacing(12)
+        transport.setSpacing(8)
+        self.btn_prev = PillButton("|◀", T("上一曲 (PageUp)", "Previous track (PageUp)"))
         self.btn_back = PillButton("◀ 5s", T("后退 5 秒 (←)", "Back 5 seconds (←)"))
         self.play_btn = PlayButton()
         self.btn_fwd = PillButton("5s ▶", T("前进 5 秒 (→)", "Forward 5 seconds (→)"))
+        self.btn_next = PillButton("▶|", T("下一曲 (PageDown)", "Next track (PageDown)"))
         transport.addStretch(1)
+        transport.addWidget(self.btn_prev)
         transport.addWidget(self.btn_back)
         transport.addWidget(self.play_btn)
         transport.addWidget(self.btn_fwd)
+        transport.addWidget(self.btn_next)
         transport.addStretch(1)
         lay.addLayout(transport)
 
@@ -920,9 +1105,11 @@ class MainWindow(QMainWindow):
         # wiring (UI only)
         self.btn_open.clicked.connect(self.open_file)
         self.btn_loop.toggled.connect(self.engine.set_loop)
-        self.play_btn.clicked.connect(self.engine.toggle)
+        self.play_btn.clicked.connect(self._on_play_clicked)
+        self.btn_prev.clicked.connect(self.play_previous)
         self.btn_back.clicked.connect(lambda: self._seek_relative(-5.0))
         self.btn_fwd.clicked.connect(lambda: self._seek_relative(5.0))
+        self.btn_next.clicked.connect(self.play_next)
         self.btn_reset2.clicked.connect(self.reset_params)
         self.speed_slider.valueChanged.connect(self._on_speed_changed)
         self.pitch_slider.valueChanged.connect(self._on_pitch_changed)
@@ -933,6 +1120,11 @@ class MainWindow(QMainWindow):
         self.btn_speed_plus.clicked.connect(lambda: self._nudge_speed(+0.05))
         self.btn_pitch_minus.clicked.connect(lambda: self._nudge_pitch(-0.1))
         self.btn_pitch_plus.clicked.connect(lambda: self._nudge_pitch(+0.1))
+        self.btn_playlist_add.clicked.connect(self._add_files_dialog)
+        self.btn_playlist_folder.clicked.connect(self._open_playlist_folder)
+        self.btn_playlist_refresh.clicked.connect(self.refresh_playlist)
+        self.playlist_widget.itemClicked.connect(self._on_playlist_item_clicked)
+        self.playlist_widget.itemActivated.connect(self._on_playlist_item_clicked)
 
     def _step_button(self, text: str) -> MetalRoundButton:
         return MetalRoundButton(text, T("微调", "Fine-tune"), size=30)
@@ -1159,6 +1351,204 @@ class MainWindow(QMainWindow):
         self.btn_export.setEnabled(True)
         QMessageBox.warning(self, T("导出失败", "Export failed"), message[:300])
 
+    # -- playlist ----------------------------------------------------
+    def playlist_paths(self) -> list[str]:
+        """Return the ordered list of audio file paths currently in the playlist."""
+        return list(self._playlist_paths)
+
+    def set_playlist_dir(self, folder: str) -> list[str]:
+        """Set the watched PitchLab folder and refresh the playlist."""
+        if folder and os.path.isdir(folder):
+            self._playlist_dir = os.path.abspath(folder)
+        return self.refresh_playlist()
+
+    def refresh_playlist(self) -> list[str]:
+        """Scan PitchLab's directory for audio files, merge manual tracks, and update the UI."""
+        watched_dirs, discovered = scan_playlist_dirs(self._playlist_dir)
+
+        old_dirs = self._fs_watcher.directories()
+        if old_dirs:
+            self._fs_watcher.removePaths(old_dirs)
+        if watched_dirs:
+            self._fs_watcher.addPaths(watched_dirs)
+
+        merged: list[str] = []
+        seen: set[str] = set()
+        for p in discovered:
+            norm = os.path.normcase(os.path.realpath(p))
+            if norm not in seen:
+                seen.add(norm)
+                merged.append(os.path.abspath(p))
+
+        kept_manual: list[str] = []
+        for p in self._manual_tracks:
+            if os.path.isfile(p):
+                kept_manual.append(os.path.abspath(p))
+                norm = os.path.normcase(os.path.realpath(p))
+                if norm not in seen:
+                    seen.add(norm)
+                    merged.append(os.path.abspath(p))
+        self._manual_tracks = kept_manual
+        self._playlist_paths = merged
+        self._update_playlist_ui()
+        return list(self._playlist_paths)
+
+    def add_to_playlist(self, paths: list[str] | str, play_first: bool = False) -> list[str]:
+        """Add one or more files or directories to the playlist."""
+        raw_list = [paths] if isinstance(paths, str) else list(paths)
+        added: list[str] = []
+        existing_manual = {os.path.normcase(os.path.realpath(p)) for p in self._manual_tracks if os.path.exists(p)}
+
+        for entry in raw_list:
+            if not entry:
+                continue
+            full = os.path.abspath(entry)
+            if os.path.isdir(full):
+                try:
+                    names = sorted(os.listdir(full), key=lambda s: s.lower())
+                except OSError:
+                    names = []
+                for name in names:
+                    sub_file = os.path.join(full, name)
+                    if is_audio_file(sub_file):
+                        norm = os.path.normcase(os.path.realpath(sub_file))
+                        if norm not in existing_manual:
+                            existing_manual.add(norm)
+                            self._manual_tracks.append(os.path.abspath(sub_file))
+                        added.append(os.path.abspath(sub_file))
+            elif os.path.isfile(full):
+                norm = os.path.normcase(os.path.realpath(full))
+                if norm not in existing_manual:
+                    existing_manual.add(norm)
+                    self._manual_tracks.append(full)
+                added.append(full)
+
+        self.refresh_playlist()
+        if play_first and added:
+            self._load_path(added[0])
+        return added
+
+    def _update_playlist_ui(self) -> None:
+        count = len(self._playlist_paths)
+        self.playlist_card.set_title(
+            T(f"播放列表 · PLAYLIST ({count})", f"PLAYLIST ({count})")
+        )
+        self.lbl_playlist_empty.setVisible(count == 0)
+        self.playlist_widget.setVisible(count > 0)
+
+        current_norm = (
+            os.path.normcase(os.path.realpath(self._src_path))
+            if self._src_path and os.path.exists(self._src_path)
+            else (os.path.normcase(os.path.abspath(self._src_path)) if self._src_path else "")
+        )
+
+        self.playlist_widget.blockSignals(True)
+        try:
+            self.playlist_widget.clear()
+            selected_row = -1
+            for idx, p in enumerate(self._playlist_paths):
+                p_norm = (
+                    os.path.normcase(os.path.realpath(p))
+                    if os.path.exists(p)
+                    else os.path.normcase(os.path.abspath(p))
+                )
+                is_active = bool(current_norm and p_norm == current_norm)
+                prefix = "▶ " if is_active else f"{idx + 1:02d}. "
+                name = os.path.basename(p)
+                parent_dir = os.path.basename(os.path.dirname(p))
+                root_name = os.path.basename(self._playlist_dir)
+                if parent_dir and parent_dir.lower() != root_name.lower():
+                    label_text = f"{prefix}{name}  [{parent_dir}]"
+                else:
+                    label_text = f"{prefix}{name}"
+                item = QListWidgetItem(label_text)
+                item.setData(Qt.UserRole, p)
+                item.setToolTip(p)
+                if is_active:
+                    f = theme.font(12, 600)
+                    item.setFont(f)
+                    item.setForeground(QColor(theme.ACCENT))
+                    selected_row = idx
+                else:
+                    item.setFont(theme.font(12, 400))
+                    item.setForeground(QColor(theme.TEXT))
+                self.playlist_widget.addItem(item)
+            if selected_row >= 0:
+                self.playlist_widget.setCurrentRow(selected_row)
+        finally:
+            self.playlist_widget.blockSignals(False)
+
+    def _on_playlist_item_clicked(self, item: QListWidgetItem) -> None:
+        if item is None:
+            return
+        path = item.data(Qt.UserRole)
+        if path and os.path.isfile(path):
+            self._load_path(str(path))
+
+    def _add_files_dialog(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            T("添加音频文件到播放列表", "Add audio files to playlist"),
+            self._playlist_dir,
+            T(
+                "音频文件 (*.mp3 *.wav *.flac *.ogg *.m4a *.aac *.opus *.wma *.amr);;所有文件 (*.*)",
+                "Audio files (*.mp3 *.wav *.flac *.ogg *.m4a *.aac *.opus *.wma *.amr);;All files (*.*)",
+            ),
+        )
+        if paths:
+            self.add_to_playlist(paths, play_first=not self.engine.has_audio())
+
+    def _open_playlist_folder(self) -> None:
+        folder = self._playlist_dir
+        os.makedirs(folder, exist_ok=True)
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(folder)  # type: ignore[attr-defined]
+            else:
+                subprocess.Popen(["xdg-open", folder])
+        except Exception:
+            pass
+
+    def _on_play_clicked(self) -> None:
+        if self.engine.has_audio():
+            self.engine.toggle()
+        elif self._playlist_paths:
+            row = self.playlist_widget.currentRow()
+            idx = row if 0 <= row < len(self._playlist_paths) else 0
+            self._load_path(self._playlist_paths[idx])
+
+    def _current_playlist_index(self) -> int:
+        if not self._src_path or not self._playlist_paths:
+            return -1
+        target = (
+            os.path.normcase(os.path.realpath(self._src_path))
+            if os.path.exists(self._src_path)
+            else os.path.normcase(os.path.abspath(self._src_path))
+        )
+        for idx, p in enumerate(self._playlist_paths):
+            norm = (
+                os.path.normcase(os.path.realpath(p))
+                if os.path.exists(p)
+                else os.path.normcase(os.path.abspath(p))
+            )
+            if norm == target:
+                return idx
+        return -1
+
+    def play_next(self) -> None:
+        if not self._playlist_paths:
+            return
+        idx = self._current_playlist_index()
+        next_idx = (idx + 1) % len(self._playlist_paths)
+        self._load_path(self._playlist_paths[next_idx])
+
+    def play_previous(self) -> None:
+        if not self._playlist_paths:
+            return
+        idx = self._current_playlist_index()
+        prev_idx = (idx - 1) % len(self._playlist_paths) if idx >= 0 else 0
+        self._load_path(self._playlist_paths[prev_idx])
+
     # ------------------------------------------------------------------
     def open_file(self, path: str | None = None) -> None:
         if not path:
@@ -1176,9 +1566,21 @@ class MainWindow(QMainWindow):
         self._load_path(path)
 
     def _load_path(self, path: str) -> None:
+        abs_path = os.path.abspath(path)
+        if os.path.isfile(abs_path):
+            norm = os.path.normcase(os.path.realpath(abs_path))
+            existing = {
+                os.path.normcase(os.path.realpath(p))
+                for p in self._playlist_paths
+                if os.path.exists(p)
+            }
+            if norm not in existing:
+                self._manual_tracks.append(abs_path)
+                self._playlist_paths.append(abs_path)
         self._load_epoch += 1
         self._pending_load = path
         self._src_path = path
+        self._update_playlist_ui()
         self.artwork.set_loading(True)
         self.lbl_title.setText(os.path.basename(path))
         self.lbl_artist.setText(T("正在解码…", "Decoding…"))
@@ -1233,6 +1635,7 @@ class MainWindow(QMainWindow):
         self.artwork.set_track(title, meta.cover)
         self.wave.set_peaks(self.engine.peaks())
         self._on_duration(self.engine.duration)
+        self._update_playlist_ui()
         self.engine.play()
 
     def _on_load_failed(self, message: str, epoch: int) -> None:
@@ -1247,19 +1650,30 @@ class MainWindow(QMainWindow):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
-        for url in event.mimeData().urls():
-            if url.isLocalFile():
-                self._load_path(url.toLocalFile())
-                break
+        local_paths = [
+            url.toLocalFile()
+            for url in event.mimeData().urls()
+            if url.isLocalFile()
+        ]
+        if not local_paths:
+            return
+        if len(local_paths) == 1 and os.path.isfile(local_paths[0]):
+            self._load_path(local_paths[0])
+        else:
+            self.add_to_playlist(local_paths, play_first=True)
 
     def keyPressEvent(self, event):
         key = event.key()
         if key == Qt.Key_Space:
-            self.engine.toggle()
+            self._on_play_clicked()
         elif key == Qt.Key_Left:
             self._seek_relative(-5.0)
         elif key == Qt.Key_Right:
             self._seek_relative(5.0)
+        elif key == Qt.Key_PageUp:
+            self.play_previous()
+        elif key == Qt.Key_PageDown:
+            self.play_next()
         elif key == Qt.Key_O and event.modifiers() & Qt.ControlModifier:
             self.open_file()
         else:
@@ -1267,6 +1681,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._closing = True
+        self._watch_timer.stop()
         self._load_epoch += 1
         self._pending_load = None
         loader = self._load_thread
