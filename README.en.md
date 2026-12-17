@@ -1,14 +1,15 @@
 # PitchLab
 
-**Version 1.0.6-beta.1**
+**Version 1.0.6**
 
 ![PitchLab icon](docs/icon.png)
 
-A desktop time-stretch and pitch-shift player for Windows: change the speed and pitch of an audio file in real time, with playback controls, linked pitch, and file export.
+A desktop time-stretch and pitch-shift player for Windows: change the speed and pitch of an audio file in real time, with playback controls, linked pitch, automatic playlist discovery, and file export.
 
 - Time-stretch without changing pitch: 0.25× – 4.00×
 - Pitch shift without changing speed: ±24 semitones
 - Linked pitch: speed and pitch move together (tape-style varispeed)
+- Playlist: audio files placed inside the PitchLab folder are automatically listed, with click-to-play and prev/next navigation
 - Export WAV / MP3 / FLAC
 - Independent implementation; MIT-licensed code; all dependencies are open source
 
@@ -21,6 +22,7 @@ A desktop time-stretch and pitch-shift player for Windows: change the speed and 
 | Feature | Description |
 | --- | --- |
 | Open audio | Drag a file or click Open; mp3 / wav / flac / ogg are supported natively, m4a and similar formats via ffmpeg |
+| Playlist | Audio files placed inside the PitchLab folder (or subfolders) are automatically discovered and displayed; supports live directory refresh, adding files, click-to-play, and previous/next track (`PageUp`/`PageDown`) |
 | Track info | Reads embedded title, artist and album cover; falls back to the filename when tags are absent |
 | Playback | Space play/pause, ←/→ seek 5 seconds, progress drag, loop |
 | Speed | 0.25× – 4.00× via slider or ± buttons, applied in real time |
@@ -29,7 +31,7 @@ A desktop time-stretch and pitch-shift player for Windows: change the speed and 
 | Export | Render the current speed/pitch to WAV / MP3 (320 kbps) / FLAC, with progress and cancel; compensates DSP latency and applies gain-only headroom when needed to prevent clipping (no tone change) |
 | Volume | Slider at the bottom |
 
-Shortcuts: `Space` play/pause · `←`/`→` seek 5 seconds · `Ctrl+O` open a file.
+Shortcuts: `Space` play/pause · `←`/`→` seek 5 seconds · `PageUp`/`PageDown` previous/next track · `Ctrl+O` open a file.
 
 ## Download
 
@@ -75,6 +77,7 @@ python src\tests\test_export_timing.py  # latency compensation, tail flush, peak
 python src\tests\test_metadata.py   # ID3/cover-art metadata and fallback
 python src\tests\test_ui_load.py    # rapid-load race (offscreen)
 python src\tests\test_ui_export.py  # UI export path (offscreen)
+python src\tests\test_playlist.py   # playlist folder scan, live refresh & track switching (offscreen)
 ```
 
 All test audio is synthesized; no third-party audio assets are used. `test_engine.py` needs an available audio output device and skips when none is present.
